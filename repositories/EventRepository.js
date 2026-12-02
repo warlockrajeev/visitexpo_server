@@ -122,12 +122,32 @@ class EventRepository extends BaseRepository {
       }
     }
 
-    if (filters.search) {
-      filter.$or = [
-        { title: { $regex: filters.search, $options: 'i' } },
-        { description: { $regex: filters.search, $options: 'i' } },
-        { venue: { $regex: filters.search, $options: 'i' } }
-      ];
+    const andConditions = [];
+
+    if (filters.search && String(filters.search).trim()) {
+      const terms = String(filters.search)
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 8);
+      for (const term of terms) {
+        const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const regex = { $regex: escaped, $options: 'i' };
+        andConditions.push({
+          $or: [
+            { title: regex },
+            { slug: regex },
+            { description: regex },
+            { venue: regex },
+            { address: regex },
+            { city: regex },
+            { state: regex },
+            { country: regex },
+            { orgName: regex },
+            { categories: regex }
+          ]
+        });
+      }
     }
 
     if (filters.category) {
@@ -135,11 +155,13 @@ class EventRepository extends BaseRepository {
     }
 
     if (filters.city) {
-      filter.city = { $regex: filters.city, $options: 'i' };
+      const escapedCity = String(filters.city).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.city = { $regex: escapedCity, $options: 'i' };
     }
 
     if (filters.venue) {
-      filter.venue = { $regex: filters.venue, $options: 'i' };
+      const escapedVenue = String(filters.venue).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.venue = { $regex: escapedVenue, $options: 'i' };
     }
 
     if (filters.slugs) {
@@ -153,11 +175,13 @@ class EventRepository extends BaseRepository {
         const objectIds = rawSlugs
           .filter((s) => mongoose.isValidObjectId(s))
           .map((s) => new mongoose.Types.ObjectId(s));
-        filter.$or = [
-          { slug: { $in: rawSlugs } },
-          { wpPostId: { $in: rawSlugs } },
-          ...(objectIds.length > 0 ? [{ _id: { $in: objectIds } }] : [])
-        ];
+        andConditions.push({
+          $or: [
+            { slug: { $in: rawSlugs } },
+            { wpPostId: { $in: rawSlugs } },
+            ...(objectIds.length > 0 ? [{ _id: { $in: objectIds } }] : [])
+          ]
+        });
       }
     }
 
@@ -173,10 +197,12 @@ class EventRepository extends BaseRepository {
         const limit = parseInt(options.limit, 10) || 10;
         return { docs: [], total: 0, limit, page, pages: 0 };
       }
-      filter.$or = [
-        { organizer: { $in: ids } },
-        { claimedBy: { $in: ids } }
-      ];
+      andConditions.push({
+        $or: [
+          { organizer: { $in: ids } },
+          { claimedBy: { $in: ids } }
+        ]
+      });
       // Organizers should be able to view draft events too
       delete filter.status;
       if (filters.status) {
@@ -188,16 +214,17 @@ class EventRepository extends BaseRepository {
       const today = new Date();
       today.setUTCHours(0, 0, 0, 0);
       filter.status = 'published';
-      filter.$and = [
-        ...(filter.$and || []),
-        {
-          $or: [
-            { dateTBA: true },
-            { endDate: { $gte: today } },
-            { endDate: { $exists: false }, startDate: { $gte: today } }
-          ]
-        }
-      ];
+      andConditions.push({
+        $or: [
+          { dateTBA: true },
+          { endDate: { $gte: today } },
+          { endDate: { $exists: false }, startDate: { $gte: today } }
+        ]
+      });
+    }
+
+    if (andConditions.length > 0) {
+      filter.$and = andConditions;
     }
 
     return await this.paginate(filter, options);

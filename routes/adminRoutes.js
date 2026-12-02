@@ -354,21 +354,18 @@ async function _computeAggregatedCategories() {
     Category.find().lean()
   ]);
 
-  const deletedEventIds = new Set((deletedEvents || []).map(d => String(d.eventId || '').trim().toLowerCase()));
-  const deletedEventSlugs = new Set((deletedEvents || []).map(d => String(d.slug || '').trim().toLowerCase()));
-  const deletedEventPostIds = new Set((deletedEvents || []).map(d => String(d.wpPostId || '').trim().toLowerCase()));
-  const deletedEventTitles = new Set((deletedEvents || []).map(d => (d.title || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '')));
+  const deletedEventIds = new Set((deletedEvents || []).map(d => String(d.eventId || '').trim().toLowerCase()).filter(Boolean));
+  const deletedEventSlugs = new Set((deletedEvents || []).map(d => String(d.slug || '').trim().toLowerCase()).filter(Boolean));
+  const deletedEventPostIds = new Set((deletedEvents || []).map(d => String(d.wpPostId || '').trim().toLowerCase()).filter(Boolean));
 
-  const isEventDeleted = (id, slug, title, wpPostId) => {
+  const isEventDeleted = (id, slug, _title, wpPostId) => {
     const sId = String(id || '').trim().toLowerCase();
     const sSlug = String(slug || '').trim().toLowerCase();
     const sPostId = String(wpPostId || '').trim().toLowerCase();
-    const sTitle = (title || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 
     if (sId && (deletedEventIds.has(sId) || deletedEventSlugs.has(sId) || deletedEventPostIds.has(sId))) return true;
     if (sSlug && (deletedEventSlugs.has(sSlug) || deletedEventIds.has(sSlug))) return true;
     if (sPostId && deletedEventPostIds.has(sPostId)) return true;
-    if (sTitle && deletedEventTitles.has(sTitle)) return true;
     return false;
   };
 
@@ -1050,21 +1047,18 @@ async function _computeAggregatedOrganizers(forceRefresh = false) {
   const deletedNames = new Set((deletedOrgs || []).map(d => (d.name || '').toLowerCase().trim()));
   const deletedSlugIds = new Set((deletedOrgs || []).map(d => (d.slugId || '').toLowerCase().trim()));
 
-  const deletedEventIds = new Set((deletedEvents || []).map(d => String(d.eventId || '').trim().toLowerCase()));
-  const deletedEventSlugs = new Set((deletedEvents || []).map(d => String(d.slug || '').trim().toLowerCase()));
-  const deletedEventPostIds = new Set((deletedEvents || []).map(d => String(d.wpPostId || '').trim().toLowerCase()));
-  const deletedEventTitles = new Set((deletedEvents || []).map(d => (d.title || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '')));
+  const deletedEventIds = new Set((deletedEvents || []).map(d => String(d.eventId || '').trim().toLowerCase()).filter(Boolean));
+  const deletedEventSlugs = new Set((deletedEvents || []).map(d => String(d.slug || '').trim().toLowerCase()).filter(Boolean));
+  const deletedEventPostIds = new Set((deletedEvents || []).map(d => String(d.wpPostId || '').trim().toLowerCase()).filter(Boolean));
 
-  const isEventDeleted = (id, slug, title, wpPostId) => {
+  const isEventDeleted = (id, slug, _title, wpPostId) => {
     const sId = String(id || '').trim().toLowerCase();
     const sSlug = String(slug || '').trim().toLowerCase();
     const sPostId = String(wpPostId || '').trim().toLowerCase();
-    const sTitle = (title || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 
     if (sId && (deletedEventIds.has(sId) || deletedEventSlugs.has(sId) || deletedEventPostIds.has(sId))) return true;
     if (sSlug && (deletedEventSlugs.has(sSlug) || deletedEventIds.has(sSlug))) return true;
     if (sPostId && deletedEventPostIds.has(sPostId)) return true;
-    if (sTitle && deletedEventTitles.has(sTitle)) return true;
     return false;
   };
 
@@ -3406,6 +3400,7 @@ router.get('/events/:id', async (req, res, next) => {
 
     // Fallback banner image if missing
     event.banner = event.banner || getWpImage(event.slug, event._id, event.wpPostId, event.title) || null;
+    event.showOrganizerDetails = Boolean(event.showOrganizerDetails);
 
     res.status(200).json({
       success: true,
@@ -3441,7 +3436,7 @@ router.put('/events/:id', async (req, res, next) => {
       'brochurePdf', 'promoVideoUrl', 'socials',
       'venue', 'address', 'city', 'state', 'country', 'lat', 'lng', 'startDate', 'endDate', 'timings',
       'industry', 'categories', 'tags', 'status', 'orgName', 'orgEmail', 'orgPhone',
-      'orgWebsite', 'orgDesc', 'orgLogo', 'ticketingMode', 'isFreeEvent',
+      'orgWebsite', 'orgDesc', 'orgLogo', 'showOrganizerDetails', 'ticketingMode', 'isFreeEvent',
       'freePassQuota', 'freePassUntil', 'paidTicketPrice', 'currency',
       'schedules', 'faqsList', 'sponsorsList', 'contactShortcode', 'seo',
       'eventType', 'livestream', 'virtualSettings'
@@ -3501,6 +3496,12 @@ router.put('/events/:id', async (req, res, next) => {
       console.warn('[Admin] Automatic WordPress sync encountered warning:', wpErr.message);
     }
 
+    // Invalidate backend & frontend directory caches immediately so edits/status changes appear in search
+    categoriesCache = { data: null, timestamp: 0, ttl: 0 };
+    organizersCache = { data: null, timestamp: 0, ttl: 0 };
+    WordPressDirectorySyncService.clearCache();
+    WordPressDirectorySyncService.notifyFrontendCacheRefresh(event.slug);
+
     // Re-fetch populated
     const populated = await Event.findById(event._id)
       .populate('organizer', 'name logo website email contact')
@@ -3515,6 +3516,53 @@ router.put('/events/:id', async (req, res, next) => {
       wpSynced: wpSyncSuccess || !!event.wpPostId,
       wpPostId: event.wpPostId,
       wpUrl: event.wpUrl
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Toggle public visibility of organiser details on user-facing event pages (hidden by default)
+// @route   PUT /api/admin/events/:id/organizer-visibility
+router.put('/events/:id/organizer-visibility', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    let event = null;
+    if (mongoose.isValidObjectId(id)) {
+      event = await Event.findById(id);
+    }
+    if (!event) {
+      event = await Event.findOne({ slug: id });
+    }
+    if (!event) {
+      return res.status(404).json({ success: false, error: 'Event record not found' });
+    }
+
+    const nextVisible =
+      typeof req.body?.showOrganizerDetails === 'boolean'
+        ? req.body.showOrganizerDetails
+        : !Boolean(event.showOrganizerDetails);
+
+    event.showOrganizerDetails = nextVisible;
+    await event.save();
+
+    categoriesCache = { data: null, timestamp: 0, ttl: 0 };
+    organizersCache = { data: null, timestamp: 0, ttl: 0 };
+    WordPressDirectorySyncService.clearCache();
+    WordPressDirectorySyncService.notifyFrontendCacheRefresh(event.slug);
+
+    res.status(200).json({
+      success: true,
+      showOrganizerDetails: nextVisible,
+      message: nextVisible
+        ? 'Organiser details are now public on the event page.'
+        : 'Organiser details are now hidden from the public event page.',
+      event: {
+        _id: event._id,
+        slug: event.slug,
+        title: event.title,
+        showOrganizerDetails: nextVisible
+      }
     });
   } catch (error) {
     next(error);
@@ -3621,12 +3669,18 @@ router.put('/events/:id/status', async (req, res, next) => {
 
       // Real-time Sync to WordPress with status=published
       await syncEventToWordPress(event);
+      categoriesCache = { data: null, timestamp: 0, ttl: 0 };
+      organizersCache = { data: null, timestamp: 0, ttl: 0 };
       WordPressDirectorySyncService.clearCache();
       WordPressDirectorySyncService.notifyFrontendCacheRefresh();
     } else if (action === 'reject') {
       event.status = 'cancelled';
       event.rejectionReason = rejectionReason.trim();
       await event.save();
+      categoriesCache = { data: null, timestamp: 0, ttl: 0 };
+      organizersCache = { data: null, timestamp: 0, ttl: 0 };
+      WordPressDirectorySyncService.clearCache();
+      WordPressDirectorySyncService.notifyFrontendCacheRefresh();
     }
 
     res.status(200).json({
@@ -3683,6 +3737,13 @@ router.post('/events/bulk-status', async (req, res, next) => {
         console.error(`[Bulk Event Status] Failed to process event ${event._id}:`, err);
         failedCount++;
       }
+    }
+
+    if (processedCount > 0) {
+      categoriesCache = { data: null, timestamp: 0, ttl: 0 };
+      organizersCache = { data: null, timestamp: 0, ttl: 0 };
+      WordPressDirectorySyncService.clearCache();
+      WordPressDirectorySyncService.notifyFrontendCacheRefresh();
     }
 
     res.status(200).json({

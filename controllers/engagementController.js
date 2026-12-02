@@ -33,7 +33,8 @@ export const toggleEngagement = async (req, res) => {
       eventImage,
       organizerId,
       organizerName,
-      actionType, // 'interested' | 'follower'
+      actionType, // 'interested' | 'follower' | 'bookmark'
+      type: legacyType,
       user: customUser
     } = req.body;
 
@@ -42,7 +43,8 @@ export const toggleEngagement = async (req, res) => {
     }
 
     const cleanSlug = eventSlug.toLowerCase().trim();
-    const action = ['follower', 'bookmark'].includes(actionType) ? actionType : 'interested';
+    const rawAction = actionType || legacyType;
+    const action = ['follower', 'bookmark'].includes(rawAction) ? rawAction : 'interested';
 
     // Resolve user details from auth middleware or payload
     const currentUser = req.user || customUser;
@@ -146,57 +148,49 @@ export const toggleEngagement = async (req, res) => {
     });
 
     if (engagement) {
-      // Toggle logic
+      // Toggle logic with strict independent boolean flags for bookmark, interested, follower
       const isCurrentlyActive = engagement.status === 'active';
       const currentType = engagement.type;
 
+      let nextBookmarked =
+        typeof engagement.isBookmarked === 'boolean'
+          ? engagement.isBookmarked
+          : isCurrentlyActive && currentType === 'bookmark';
+      let nextInterested =
+        typeof engagement.isInterested === 'boolean'
+          ? engagement.isInterested
+          : isCurrentlyActive && (currentType === 'interested' || currentType === 'both');
+      let nextFollowed =
+        typeof engagement.isFollowed === 'boolean'
+          ? engagement.isFollowed
+          : isCurrentlyActive && (currentType === 'follower' || currentType === 'both');
+
       if (action === 'bookmark') {
-        engagement.isBookmarked = !engagement.isBookmarked;
-        engagement.status = 'active';
+        nextBookmarked = !nextBookmarked;
       } else if (action === 'interested') {
-        const currentlyInterested = engagement.isInterested || (isCurrentlyActive && (currentType === 'interested' || currentType === 'both'));
-
-        if (currentlyInterested) {
-          engagement.isInterested = false;
-          if (currentType === 'both') {
-            engagement.type = 'follower';
-            engagement.status = 'active';
-          } else if (engagement.isBookmarked || engagement.isFollowed) {
-            engagement.status = 'active';
-          } else {
-            engagement.status = 'inactive';
-          }
-        } else {
-          engagement.isInterested = true;
-          if (isCurrentlyActive && (currentType === 'follower' || engagement.isFollowed)) {
-            engagement.type = 'both';
-          } else {
-            engagement.type = 'interested';
-          }
-          engagement.status = 'active';
-        }
+        nextInterested = !nextInterested;
       } else if (action === 'follower') {
-        const currentlyFollowing = engagement.isFollowed || (isCurrentlyActive && (currentType === 'follower' || currentType === 'both'));
+        nextFollowed = !nextFollowed;
+      }
 
-        if (currentlyFollowing) {
-          engagement.isFollowed = false;
-          if (currentType === 'both') {
-            engagement.type = 'interested';
-            engagement.status = 'active';
-          } else if (engagement.isBookmarked || engagement.isInterested) {
-            engagement.status = 'active';
-          } else {
-            engagement.status = 'inactive';
-          }
-        } else {
-          engagement.isFollowed = true;
-          if (isCurrentlyActive && (currentType === 'interested' || engagement.isInterested)) {
-            engagement.type = 'both';
-          } else {
-            engagement.type = 'follower';
-          }
-          engagement.status = 'active';
-        }
+      engagement.isBookmarked = nextBookmarked;
+      engagement.isInterested = nextInterested;
+      engagement.isFollowed = nextFollowed;
+
+      if (nextInterested && nextFollowed) {
+        engagement.type = 'both';
+        engagement.status = 'active';
+      } else if (nextInterested) {
+        engagement.type = 'interested';
+        engagement.status = 'active';
+      } else if (nextFollowed) {
+        engagement.type = 'follower';
+        engagement.status = 'active';
+      } else if (nextBookmarked) {
+        engagement.type = 'bookmark';
+        engagement.status = 'active';
+      } else {
+        engagement.status = 'inactive';
       }
 
       // Update metadata
@@ -251,9 +245,17 @@ export const toggleEngagement = async (req, res) => {
       });
     }
 
-    const isBookmarked = !!engagement.isBookmarked;
-    const isInterested = engagement.isInterested || (engagement.status === 'active' && (engagement.type === 'interested' || engagement.type === 'both'));
-    const isFollower = engagement.isFollowed || (engagement.status === 'active' && (engagement.type === 'follower' || engagement.type === 'both'));
+    const isBookmarked = engagement.status === 'active' && Boolean(engagement.isBookmarked);
+    const isInterested =
+      engagement.status === 'active' &&
+      (typeof engagement.isInterested === 'boolean'
+        ? engagement.isInterested
+        : engagement.type === 'interested' || engagement.type === 'both');
+    const isFollower =
+      engagement.status === 'active' &&
+      (typeof engagement.isFollowed === 'boolean'
+        ? engagement.isFollowed
+        : engagement.type === 'follower' || engagement.type === 'both');
 
     // Automatically create or update a Lead in the CRM for the event's organizer
     try {
@@ -754,14 +756,18 @@ export const getUserEngagements = async (req, res) => {
       };
     });
 
-    const interestedEvents = enrichedEngagements.filter(
-      (e) => e.isInterested || e.type === 'interested' || e.type === 'both'
+    const interestedEvents = enrichedEngagements.filter((e) =>
+      typeof e.isInterested === 'boolean'
+        ? e.isInterested
+        : e.type === 'interested' || e.type === 'both'
     );
-    const followedEvents = enrichedEngagements.filter(
-      (e) => e.isFollowed || e.type === 'follower' || e.type === 'both'
+    const followedEvents = enrichedEngagements.filter((e) =>
+      typeof e.isFollowed === 'boolean'
+        ? e.isFollowed
+        : e.type === 'follower' || e.type === 'both'
     );
-    const bookmarkedEvents = enrichedEngagements.filter(
-      (e) => e.isBookmarked || e.type === 'bookmark'
+    const bookmarkedEvents = enrichedEngagements.filter((e) =>
+      typeof e.isBookmarked === 'boolean' ? e.isBookmarked : e.type === 'bookmark'
     );
 
     return res.status(200).json({

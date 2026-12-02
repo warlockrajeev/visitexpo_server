@@ -38,6 +38,57 @@ import {
 const router = express.Router();
 
 /**
+ * Strip private organiser details from public event payloads unless Admin has explicitly
+ * marked `showOrganizerDetails: true`. Preserves chat status & IDs so live chat continues working.
+ */
+function sanitizePublicOrganizerFields(plain) {
+  if (!plain || typeof plain !== 'object') return plain;
+  const isPublic = Boolean(plain.showOrganizerDetails);
+  plain.showOrganizerDetails = isPublic;
+  if (!isPublic) {
+    plain.orgName = '';
+    plain.orgEmail = '';
+    plain.orgPhone = '';
+    plain.orgWebsite = '';
+    plain.orgDesc = '';
+    plain.orgLogo = '';
+    plain.organizerName = '';
+    plain.organizerEmail = '';
+    plain.organizerPhone = '';
+    plain.organizerWebsite = '';
+    plain.organizerDesc = '';
+    if (plain.organizer && typeof plain.organizer === 'object') {
+      plain.organizer = {
+        _id: plain.organizer._id,
+        isChatEnabled: Boolean(plain.organizer.isChatEnabled),
+        chatStatus: plain.organizer.chatStatus || 'offline',
+        chatWelcomeMessage: plain.organizer.chatWelcomeMessage || ''
+      };
+    }
+    if (plain.claimedBy && typeof plain.claimedBy === 'object') {
+      plain.claimedBy = {
+        _id: plain.claimedBy._id,
+        isChatEnabled: Boolean(plain.claimedBy.isChatEnabled),
+        chatStatus: plain.claimedBy.chatStatus || 'offline',
+        chatWelcomeMessage: plain.claimedBy.chatWelcomeMessage || ''
+      };
+    }
+  }
+  return plain;
+}
+
+function isRequestFromAdmin(req) {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
+    const decoded = verifyAccessToken(authHeader.split(' ')[1]);
+    return ['super_admin', 'admin', 'sub_admin', 'subadmin'].includes(String(decoded?.role || '').toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Helper to validate ticket price limits according to organizer subscription tier:
  * Free plan: 1 to 10 Rs only (token demand test)
  * Starter, Enterprise, Growth & Admins: custom prices (no upper limit)
@@ -130,13 +181,15 @@ router.get('/', wordpressLimiter, async (req, res, next) => {
     };
 
     const data = await EventService.queryEvents(filters, options);
+    const keepOrgPrivateDetails = Boolean(organizerId) || isRequestFromAdmin(req);
     if (data && Array.isArray(data.docs)) {
       data.docs = data.docs.map((rawDoc) => {
         const plain = typeof rawDoc?.toObject === 'function' ? rawDoc.toObject() : { ...rawDoc };
         const resolvedBanner = WordPressDirectorySyncService.resolveEventBanner(plain);
         plain.banner = resolvedBanner;
         plain.isRealImage = Boolean(resolvedBanner);
-        return plain;
+        plain.showOrganizerDetails = Boolean(plain.showOrganizerDetails);
+        return keepOrgPrivateDetails ? plain : sanitizePublicOrganizerFields(plain);
       });
     }
     res.status(200).json({ success: true, data });
@@ -482,16 +535,15 @@ router.get('/check-duplicate', async (req, res, next) => {
     const queryNorm = normalizeTitle(cleanTitle);
     const escapedTitle = cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    // 1. Exclude permanently deleted events if any
-    let deletedTitles = new Set();
+    // 1. Exclude permanently deleted events (strictly by slug / eventId / wpPostId, never by title)
     let deletedSlugs = new Set();
     let deletedIds = new Set();
     try {
-      const deleted = await DeletedEvent.find().select('slug title eventId').lean();
+      const deleted = await DeletedEvent.find().select('slug eventId wpPostId').lean();
       deleted.forEach(d => {
-        if (d.title) deletedTitles.add(normalizeTitle(d.title));
         if (d.slug) deletedSlugs.add(d.slug.toLowerCase().trim());
         if (d.eventId) deletedIds.add(String(d.eventId).toLowerCase().trim());
+        if (d.wpPostId) deletedIds.add(String(d.wpPostId).toLowerCase().trim());
       });
     } catch {}
 
@@ -517,7 +569,11 @@ router.get('/check-duplicate', async (req, res, next) => {
       .populate('organizer', 'name logo website email')
       .lean();
 
-    if (exactMatch && (deletedTitles.has(normalizeTitle(exactMatch.title)) || deletedSlugs.has(exactMatch.slug))) {
+    if (
+      exactMatch &&
+      (deletedSlugs.has(String(exactMatch.slug || '').toLowerCase().trim()) ||
+        deletedIds.has(String(exactMatch._id || '').toLowerCase().trim()))
+    ) {
       exactMatch = null;
     }
 
@@ -548,7 +604,7 @@ router.get('/check-duplicate', async (req, res, next) => {
     const wpDocs = await fetchLiveWpDirectoryEvents();
     if (Array.isArray(wpDocs) && wpDocs.length > 0) {
       const wpExact = wpDocs.find(doc => {
-        if (deletedTitles.has(normalizeTitle(doc.title)) || deletedSlugs.has(doc.slug) || deletedIds.has(String(doc.id))) {
+        if (deletedSlugs.has(String(doc.slug || '').toLowerCase().trim()) || deletedIds.has(String(doc.id || '').toLowerCase().trim())) {
           return false;
         }
         if (excludeId) {
@@ -613,12 +669,14 @@ router.get('/check-duplicate', async (req, res, next) => {
         .limit(3)
         .lean();
 
-      similarEvents = (matches || []).filter(m => !deletedTitles.has(normalizeTitle(m.title)));
+      similarEvents = (matches || []).filter(
+        m => !deletedSlugs.has(String(m.slug || '').toLowerCase().trim()) && !deletedIds.has(String(m._id || '').toLowerCase().trim())
+      );
 
       if (similarEvents.length < 3 && Array.isArray(wpDocs)) {
         const lowerClean = cleanTitle.toLowerCase();
         const wpMatches = wpDocs.filter(d => {
-          if (deletedTitles.has(normalizeTitle(d.title)) || deletedSlugs.has(d.slug) || deletedIds.has(String(d.id))) {
+          if (deletedSlugs.has(String(d.slug || '').toLowerCase().trim()) || deletedIds.has(String(d.id || '').toLowerCase().trim())) {
             return false;
           }
           if (excludeId) {
@@ -681,7 +739,9 @@ router.get('/:slug', wordpressLimiter, async (req, res, next) => {
     }
     event.banner = resolvedBanner;
     event.isRealImage = Boolean(resolvedBanner);
-    res.status(200).json({ success: true, event, data: event });
+    event.showOrganizerDetails = Boolean(event.showOrganizerDetails);
+    const publicEvent = isRequestFromAdmin(req) ? event : sanitizePublicOrganizerFields(event);
+    res.status(200).json({ success: true, event: publicEvent, data: publicEvent });
   } catch (error) {
     next(error);
   }

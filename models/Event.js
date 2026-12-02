@@ -258,6 +258,7 @@ const EventSchema = new mongoose.Schema(
     orgWebsite: { type: String, default: '' },
     orgDesc: { type: String, default: '' },
     orgLogo: { type: String, default: '' },
+    showOrganizerDetails: { type: Boolean, default: false },
     claimProof: { type: String, default: '' },
     claimNotes: { type: String, default: '' },
     schedules: [

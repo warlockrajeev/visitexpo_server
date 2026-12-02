@@ -552,11 +552,10 @@ class WordPressDirectorySyncService {
 
       console.log(`[WP-Sync] Successfully fetched ${docs.length} events from WordPress in ${Date.now() - startTime}ms. Ingesting into MongoDB...`);
 
-      // Load deleted events to avoid resurrecting deleted records
-      const deletedEvents = await DeletedEvent.find().lean();
-      const deletedSlugs = new Set((deletedEvents || []).map(d => String(d.slug || '').trim().toLowerCase()));
-      const deletedPostIds = new Set((deletedEvents || []).map(d => String(d.wpPostId || '').trim().toLowerCase()));
-      const deletedTitles = new Set((deletedEvents || []).map(d => (d.title || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '')));
+      // Load deleted events to avoid resurrecting deleted records (strictly by slug / wpPostId, never title)
+      const deletedEvents = await DeletedEvent.find().select('slug wpPostId').lean();
+      const deletedSlugs = new Set((deletedEvents || []).map(d => String(d.slug || '').trim().toLowerCase()).filter(Boolean));
+      const deletedPostIds = new Set((deletedEvents || []).map(d => String(d.wpPostId || '').trim().toLowerCase()).filter(Boolean));
 
       // Find existing events so we preserve ownership, rich descriptions, gallery, promoVideoUrl,
       // and moderation status on platform/organizer-created or claimed records.
@@ -605,11 +604,10 @@ class WordPressDirectorySyncService {
           continue;
         }
 
-        // Check if admin explicitly deleted this event
+        // Check if admin explicitly deleted this exact event record (by slug or wpPostId)
         if (
           (rawSlug && deletedSlugs.has(rawSlug)) ||
-          (postId && deletedPostIds.has(postId)) ||
-          (normTitle && deletedTitles.has(normTitle))
+          (postId && deletedPostIds.has(postId))
         ) {
           skippedCount++;
           continue;
@@ -853,6 +851,7 @@ class WordPressDirectorySyncService {
               categories: 1,
               organizer: 1,
               orgName: 1,
+              showOrganizerDetails: 1,
               wpPostId: 1,
               wpUrl: 1,
               isClaimed: 1,
@@ -996,6 +995,7 @@ class WordPressDirectorySyncService {
           organizer: cleanOrganizer,
           organizerName: cleanOrganizer,
           orgName: cleanOrganizer,
+          showOrganizerDetails: Boolean(doc.showOrganizerDetails),
           category: resolvedCategory,
           categories: [resolvedCategory],
           interestedCount: dynamicInterestedCount,
@@ -1102,11 +1102,10 @@ class WordPressDirectorySyncService {
   /**
    * Immediately remove a deleted event from memory and disk directory caches
    */
-  removeDeletedEventFromCache({ eventId, slug, wpPostId, title } = {}) {
+  removeDeletedEventFromCache({ eventId, slug, wpPostId } = {}) {
     const idKey = String(eventId || '').trim().toLowerCase();
     const slugKey = String(slug || '').trim().toLowerCase();
     const wpKey = String(wpPostId || '').trim().toLowerCase();
-    const titleNorm = String(title || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
 
     if (Array.isArray(memoryCache.events)) {
       memoryCache.events = memoryCache.events.filter((ev) => {
@@ -1114,11 +1113,9 @@ class WordPressDirectorySyncService {
         const evId = String(ev._id || ev.id || '').trim().toLowerCase();
         const evSlug = String(ev.slug || '').trim().toLowerCase();
         const evWp = String(ev.wpPostId || '').trim().toLowerCase();
-        const evTitle = String(ev.title || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
         if (idKey && (evId === idKey || evSlug === idKey || evWp === idKey)) return false;
         if (slugKey && (evSlug === slugKey || evId === slugKey)) return false;
         if (wpKey && (evWp === wpKey || evId === wpKey)) return false;
-        if (titleNorm && titleNorm.length > 6 && evTitle === titleNorm) return false;
         return true;
       });
       memoryCache.timestamp = 0; // Also refresh cleanly on next cycle
@@ -1131,9 +1128,9 @@ class WordPressDirectorySyncService {
   }
 
   /**
-   * Best-effort non-blocking invalidation of Next.js client directory cache after delete/update
+   * Best-effort non-blocking invalidation of Next.js client directory & single-event caches after delete/update
    */
-  notifyFrontendCacheRefresh() {
+  notifyFrontendCacheRefresh(slug = '') {
     const targets = new Set(
       [
         process.env.CLIENT_URL,
@@ -1145,8 +1142,9 @@ class WordPressDirectorySyncService {
         .filter(Boolean)
         .map((u) => String(u).replace(/\/+$/, ''))
     );
+    const slugQuery = slug ? `&slug=${encodeURIComponent(String(slug).trim().toLowerCase())}` : '';
     for (const base of targets) {
-      fetch(`${base}/api/wordpress-events?refresh=true`, {
+      fetch(`${base}/api/wordpress-events?refresh=true${slugQuery}`, {
         signal: AbortSignal.timeout(4000)
       }).catch(() => {});
     }
@@ -1160,12 +1158,13 @@ class WordPressDirectorySyncService {
       if (fs.existsSync(DISK_CACHE_PATH)) fs.unlinkSync(DISK_CACHE_PATH);
     } catch {}
     if (memoryCache.events) {
-      memoryCache.timestamp = 0; // Mark stale for background refresh
+      memoryCache.timestamp = 0; // Mark stale and trigger immediate background refresh
+      this.refreshCacheInBackground();
     } else {
       memoryCache = {
         events: null,
         timestamp: 0,
-        ttl: 5 * 60 * 1000
+        ttl: CACHE_TTL_MS
       };
     }
   }
