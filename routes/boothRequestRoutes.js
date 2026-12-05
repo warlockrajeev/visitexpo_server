@@ -464,11 +464,15 @@ router.post('/', protect, async (req, res) => {
       status: 'new'
     });
 
-    // Replace/sync the user's company name in backend if entered
+    // Replace/sync the user's company name in backend if entered (non-blocking so a secondary profile sync error never fails booth creation)
     let updatedCompany = requesterCompany;
     if (req.user?.id && requesterCompany.length >= 2) {
-      const syncRes = await syncUserCompanyName(req.user.id, requesterCompany);
-      if (syncRes?.company) updatedCompany = syncRes.company;
+      try {
+        const syncRes = await syncUserCompanyName(req.user.id, requesterCompany);
+        if (syncRes?.company) updatedCompany = syncRes.company;
+      } catch (syncErr) {
+        console.warn('[BoothRequest] Company name sync skipped:', syncErr.message);
+      }
     }
 
     const countFilter = buildEventCountFilter({

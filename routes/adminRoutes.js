@@ -3252,6 +3252,11 @@ router.put('/claims/:id/status', async (req, res, next) => {
       await event.save();
     }
 
+    categoriesCache = { data: null, timestamp: 0, ttl: 0 };
+    organizersCache = { data: null, timestamp: 0, ttl: 0 };
+    WordPressDirectorySyncService.clearCache();
+    WordPressDirectorySyncService.notifyFrontendCacheRefresh(event.slug);
+
     res.status(200).json({
       success: true,
       message: `Event claim request set to ${action}d successfully`
@@ -3672,7 +3677,7 @@ router.put('/events/:id/status', async (req, res, next) => {
       categoriesCache = { data: null, timestamp: 0, ttl: 0 };
       organizersCache = { data: null, timestamp: 0, ttl: 0 };
       WordPressDirectorySyncService.clearCache();
-      WordPressDirectorySyncService.notifyFrontendCacheRefresh();
+      WordPressDirectorySyncService.notifyFrontendCacheRefresh(event.slug);
     } else if (action === 'reject') {
       event.status = 'cancelled';
       event.rejectionReason = rejectionReason.trim();
@@ -3680,7 +3685,7 @@ router.put('/events/:id/status', async (req, res, next) => {
       categoriesCache = { data: null, timestamp: 0, ttl: 0 };
       organizersCache = { data: null, timestamp: 0, ttl: 0 };
       WordPressDirectorySyncService.clearCache();
-      WordPressDirectorySyncService.notifyFrontendCacheRefresh();
+      WordPressDirectorySyncService.notifyFrontendCacheRefresh(event.slug);
     }
 
     res.status(200).json({
@@ -3917,17 +3922,37 @@ router.get('/moderation/:type/:id', async (req, res, next) => {
 
     if (type === 'claims') {
       const event = await Event.findById(id)
-        .populate('claimedBy', 'name email phone role isVerified')
-        .populate('organizer', 'name contact')
+        .populate(
+          'claimedBy',
+          'name email workEmail phone company city role plan isPlanActive isVerified isPhoneVerified authProvider createdAt'
+        )
+        .populate('organizer', 'name logo website description contact address createdAt')
+        .populate('claimRequests.user', 'name email workEmail phone company role isVerified')
         .lean();
 
       if (!event) {
         return res.status(404).json({ success: false, error: 'Event claim record not found' });
       }
 
+      // Compute claimant activity stats for admin verification context
+      let claimantStats = { totalClaimedEvents: 0, approvedClaims: 0, pendingClaims: 0 };
+      const claimantId = event.claimedBy?._id || event.claimedBy;
+      if (claimantId && mongoose.isValidObjectId(claimantId)) {
+        const [totalClaimed, approvedClaims, pendingClaims] = await Promise.all([
+          Event.countDocuments({ claimedBy: claimantId, isClaimed: true }),
+          Event.countDocuments({ claimedBy: claimantId, isClaimed: true, status: 'published' }),
+          Event.countDocuments({ claimedBy: claimantId, isClaimed: true, status: 'draft' })
+        ]);
+        claimantStats = { totalClaimedEvents: totalClaimed, approvedClaims, pendingClaims };
+      }
+
       return res.status(200).json({
         success: true,
-        data: event
+        data: {
+          ...event,
+          banner: event.banner || getWpImage(event.slug, event._id, event.wpPostId, event.title) || null,
+          claimantStats
+        }
       });
     }
 

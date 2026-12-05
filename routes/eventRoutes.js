@@ -721,6 +721,17 @@ router.get('/:slug', wordpressLimiter, async (req, res, next) => {
   try {
     const eventDoc = await EventService.getEventBySlug(req.params.slug);
     const event = typeof eventDoc?.toObject === 'function' ? eventDoc.toObject() : { ...eventDoc };
+    const callerIsAdmin = isRequestFromAdmin(req);
+
+    // Block unapproved / draft / cancelled events on public frontend until Admin approves & publishes them
+    if (!callerIsAdmin && String(event.status || '').toLowerCase() !== 'published') {
+      return res.status(404).json({
+        success: false,
+        unapproved: true,
+        error: 'This event is awaiting admin approval and is not publicly available yet.'
+      });
+    }
+
     let resolvedBanner = WordPressDirectorySyncService.resolveEventBanner(event);
     if (!resolvedBanner && event.slug) {
       const liveSynced = await Promise.race([
@@ -740,7 +751,7 @@ router.get('/:slug', wordpressLimiter, async (req, res, next) => {
     event.banner = resolvedBanner;
     event.isRealImage = Boolean(resolvedBanner);
     event.showOrganizerDetails = Boolean(event.showOrganizerDetails);
-    const publicEvent = isRequestFromAdmin(req) ? event : sanitizePublicOrganizerFields(event);
+    const publicEvent = callerIsAdmin ? event : sanitizePublicOrganizerFields(event);
     res.status(200).json({ success: true, event: publicEvent, data: publicEvent });
   } catch (error) {
     next(error);
