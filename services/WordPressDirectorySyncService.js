@@ -829,7 +829,24 @@ class WordPressDirectorySyncService {
       const [rawEvents, engagementAgg, visitorAgg, deletedDocs] = await Promise.all([
         Event.aggregate([
           { $match: { status: 'published' } },
-          { $sort: { startDate: 1 } },
+          {
+            $addFields: {
+              _tbaSortRank: {
+                $cond: [
+                  {
+                    $or: [
+                      { $eq: ['$dateTBA', true] },
+                      { $eq: ['$startDate', null] },
+                      { $not: ['$startDate'] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            }
+          },
+          { $sort: { _tbaSortRank: 1, startDate: 1 } },
           {
             $project: {
               title: 1,

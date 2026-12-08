@@ -25,24 +25,64 @@ class EventRepository extends BaseRepository {
   }
 
   async findUpcoming(limit = 5) {
-    return await this.model.find({
-      status: 'published',
-      $or: [
-        { startDate: { $gte: new Date() } },
-        { dateTBA: true }
-      ]
-    })
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+
+    // Always return confirmed dated upcoming events first; TBA events only at the end
+    const datedUpcoming = await this.model
+      .find({
+        status: 'published',
+        dateTBA: { $ne: true },
+        startDate: { $ne: null },
+        $or: [
+          { endDate: { $gte: today } },
+          { endDate: { $exists: false }, startDate: { $gte: today } },
+          { endDate: null, startDate: { $gte: today } }
+        ]
+      })
       .sort({ startDate: 1 })
       .limit(limit)
       .populate('organizer', 'name logo');
+
+    if (datedUpcoming.length >= limit) {
+      return datedUpcoming;
+    }
+
+    const remaining = limit - datedUpcoming.length;
+    const tbaEvents = await this.model
+      .find({
+        status: 'published',
+        $or: [{ dateTBA: true }, { startDate: null }]
+      })
+      .sort({ createdAt: -1 })
+      .limit(remaining)
+      .populate('organizer', 'name logo');
+
+    return [...datedUpcoming, ...tbaEvents];
   }
 
   async findFeatured(limit = 5) {
-    // For simplicity, we can sort by registrationSettings.maxLimit or count
-    return await this.model.find({ status: 'published' })
+    const dated = await this.model
+      .find({ status: 'published', dateTBA: { $ne: true }, startDate: { $ne: null } })
       .sort({ createdAt: -1 })
       .limit(limit)
       .populate('organizer', 'name logo');
+
+    if (dated.length >= limit) {
+      return dated;
+    }
+
+    const remaining = limit - dated.length;
+    const tbaEvents = await this.model
+      .find({
+        status: 'published',
+        $or: [{ dateTBA: true }, { startDate: null }]
+      })
+      .sort({ createdAt: -1 })
+      .limit(remaining)
+      .populate('organizer', 'name logo');
+
+    return [...dated, ...tbaEvents];
   }
 
   async getCategories() {
@@ -225,6 +265,55 @@ class EventRepository extends BaseRepository {
 
     if (andConditions.length > 0) {
       filter.$and = andConditions;
+    }
+
+    // For public directory queries, push To Be Announced / undated events to the very end
+    if (!filters.organizerId && filters.all !== 'true' && filters.all !== true) {
+      const page = parseInt(options.page, 10) || 1;
+      const limit = parseInt(options.limit, 10) || 10;
+      const skip = (page - 1) * limit;
+      const sort = options.sort && typeof options.sort === 'object' ? options.sort : { startDate: 1 };
+      const populate = options.populate || '';
+
+      const [docs, total] = await Promise.all([
+        this.model.aggregate([
+          { $match: filter },
+          {
+            $addFields: {
+              _tbaSortRank: {
+                $cond: [
+                  {
+                    $or: [
+                      { $eq: ['$dateTBA', true] },
+                      { $eq: ['$startDate', null] },
+                      { $not: ['$startDate'] }
+                    ]
+                  },
+                  1,
+                  0
+                ]
+              }
+            }
+          },
+          { $sort: { _tbaSortRank: 1, ...sort } },
+          { $skip: skip },
+          { $limit: limit },
+          { $project: { _tbaSortRank: 0 } }
+        ]),
+        this.count(filter)
+      ]);
+
+      if (populate && docs.length > 0) {
+        await this.model.populate(docs, populate);
+      }
+
+      return {
+        docs,
+        total,
+        limit,
+        page,
+        pages: Math.ceil(total / limit)
+      };
     }
 
     return await this.paginate(filter, options);
