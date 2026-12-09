@@ -143,6 +143,9 @@ let isBackgroundRefreshing = false;
 class WordPressDirectorySyncService {
   constructor() {
     this.imageLookupMap = new Map();
+    this.lastImageMapCheckAt = 0;
+    this.lastDiskCacheSaveAt = 0;
+    this.pendingDiskCacheTimer = null;
     this.loadImageMap();
     this.loadDiskCache();
     this.isSyncing = false;
@@ -166,9 +169,23 @@ class WordPressDirectorySyncService {
     }
   }
 
-  async saveDiskCache(events) {
+  async saveDiskCache(events, { immediate = false } = {}) {
     try {
       if (!Array.isArray(events) || events.length === 0) return;
+      const now = Date.now();
+      const MIN_DISK_WRITE_INTERVAL_MS = 60 * 1000;
+      if (!immediate && now - this.lastDiskCacheSaveAt < MIN_DISK_WRITE_INTERVAL_MS) {
+        if (!this.pendingDiskCacheTimer) {
+          this.pendingDiskCacheTimer = setTimeout(() => {
+            this.pendingDiskCacheTimer = null;
+            if (Array.isArray(memoryCache.events) && memoryCache.events.length > 0) {
+              void this.saveDiskCache(memoryCache.events, { immediate: true });
+            }
+          }, MIN_DISK_WRITE_INTERVAL_MS);
+        }
+        return;
+      }
+      this.lastDiskCacheSaveAt = now;
       await fs.promises.writeFile(DISK_CACHE_PATH, JSON.stringify(events), 'utf8');
     } catch (err) {
       console.warn('[WP-Sync] Could not write disk cache:', err.message);
@@ -199,6 +216,11 @@ class WordPressDirectorySyncService {
 
   refreshImageMapIfNeeded() {
     try {
+      const now = Date.now();
+      if (this.lastImageMapCheckAt && now - this.lastImageMapCheckAt < 60 * 1000) {
+        return;
+      }
+      this.lastImageMapCheckAt = now;
       const jsonPath = path.join(__wpSyncDirname, '../data/wordpress-event-images.json');
       if (!fs.existsSync(jsonPath)) return;
       const stat = fs.statSync(jsonPath);
@@ -315,34 +337,36 @@ class WordPressDirectorySyncService {
       }
     }
 
-    // 4. Best-effort persist to server & client JSON image maps on disk
-    try {
-      const serverJsonPath = path.join(__wpSyncDirname, '../data/wordpress-event-images.json');
-      const clientJsonPath = path.resolve(__wpSyncDirname, '../../client-dashboard/src/data/wordpress-event-images.json');
-      for (const targetPath of [serverJsonPath, clientJsonPath]) {
-        if (!fs.existsSync(targetPath)) continue;
-        const map = JSON.parse(fs.readFileSync(targetPath, 'utf8')) || {};
-        let changed = false;
-        if (cleanSlug && map[cleanSlug] !== cleanUrl) {
-          map[cleanSlug] = cleanUrl;
-          changed = true;
-        }
-        if (cleanWpId && map[cleanWpId] !== cleanUrl) {
-          map[cleanWpId] = cleanUrl;
-          changed = true;
-        }
-        if (title) {
-          const tSlug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
-          if (tSlug && map[tSlug] !== cleanUrl) {
-            map[tSlug] = cleanUrl;
+    // 4. Persist to local JSON image maps only in development (in production MongoDB + RAM cache are authoritative, avoiding heavy disk I/O & git pull conflicts)
+    if (process.env.NODE_ENV !== 'production') {
+      try {
+        const serverJsonPath = path.join(__wpSyncDirname, '../data/wordpress-event-images.json');
+        const clientJsonPath = path.resolve(__wpSyncDirname, '../../client-dashboard/src/data/wordpress-event-images.json');
+        for (const targetPath of [serverJsonPath, clientJsonPath]) {
+          if (!fs.existsSync(targetPath)) continue;
+          const map = JSON.parse(fs.readFileSync(targetPath, 'utf8')) || {};
+          let changed = false;
+          if (cleanSlug && map[cleanSlug] !== cleanUrl) {
+            map[cleanSlug] = cleanUrl;
             changed = true;
           }
+          if (cleanWpId && map[cleanWpId] !== cleanUrl) {
+            map[cleanWpId] = cleanUrl;
+            changed = true;
+          }
+          if (title) {
+            const tSlug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+            if (tSlug && map[tSlug] !== cleanUrl) {
+              map[tSlug] = cleanUrl;
+              changed = true;
+            }
+          }
+          if (changed) {
+            fs.writeFileSync(targetPath, JSON.stringify(map, null, 2), 'utf8');
+          }
         }
-        if (changed) {
-          fs.writeFileSync(targetPath, JSON.stringify(map, null, 2), 'utf8');
-        }
-      }
-    } catch {}
+      } catch {}
+    }
 
     return cleanUrl;
   }
@@ -727,17 +751,20 @@ class WordPressDirectorySyncService {
             // Clear mismatched legacy category-pool poster so auto-harvest fills the true WP featured image
             setFields.banner = '';
           }
+          const setOnInsertFields = {
+            isFreeEvent: true,
+            paidTicketPrice: 0,
+            currency: 'INR'
+          };
+          if (!Object.prototype.hasOwnProperty.call(setFields, 'banner')) {
+            setOnInsertFields.banner = '';
+          }
           bulkOps.push({
             updateOne: {
               filter: { slug },
               update: {
                 $set: setFields,
-                $setOnInsert: {
-                  isFreeEvent: true,
-                  paidTicketPrice: 0,
-                  currency: 'INR',
-                  ...(banner ? {} : { banner: '' })
-                }
+                $setOnInsert: setOnInsertFields
               },
               upsert: true
             }

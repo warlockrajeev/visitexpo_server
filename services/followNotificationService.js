@@ -137,20 +137,18 @@ export async function notifyFollowersOnActivity({
 
     await Notification.insertMany(docsToCreate);
 
-    // Best-effort OneSignal background web push dispatch when keys are configured
-    if (process.env.ONESIGNAL_API_KEY && process.env.ONESIGNAL_APP_ID) {
-      await Promise.allSettled(
-        Array.from(recipientUserIds).map((uid) =>
-          sendOneSignalPush({
-            externalId: uid,
-            title,
-            message,
-            url: fullUrl,
-            data: notifPayloadMeta
-          })
-        )
-      );
-    }
+    // Best-effort push dispatch (OneSignal Web + Expo Mobile Push)
+    await Promise.allSettled(
+      Array.from(recipientUserIds).map((uid) =>
+        sendOneSignalPush({
+          externalId: uid,
+          title,
+          message,
+          url: fullUrl,
+          data: notifPayloadMeta
+        })
+      )
+    );
 
     return { notified: docsToCreate.length };
   } catch (err) {

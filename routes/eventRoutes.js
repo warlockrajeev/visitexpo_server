@@ -377,10 +377,16 @@ router.get('/directory', async (req, res, next) => {
 router.get('/all-directory', async (req, res, next) => {
   try {
     const forceRefresh = req.query.refresh === 'true' || !!req.query.t;
-    const events = await WordPressDirectorySyncService.getFastStoredEvents({ forceRefresh });
+    const allEvents = await WordPressDirectorySyncService.getFastStoredEvents({ forceRefresh });
+    const parsedLimit = parseInt(req.query.limit, 10);
+    const events =
+      Number.isFinite(parsedLimit) && parsedLimit > 0 && parsedLimit < allEvents.length
+        ? allEvents.slice(0, parsedLimit)
+        : allEvents;
     res.status(200).json({
       success: true,
       count: events.length,
+      total: allEvents.length,
       source: 'mongodb_atlas',
       events
     });

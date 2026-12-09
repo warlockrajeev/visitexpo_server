@@ -74,8 +74,82 @@ router.get('/status', protect, async (req, res, next) => {
         plan: userDoc?.plan || req.user.plan || 'free',
         externalId: String(userId),
         appId: ONESIGNAL_APP_ID,
-        safariWebId: ONESIGNAL_SAFARI_WEB_ID
+        safariWebId: ONESIGNAL_SAFARI_WEB_ID,
+        registeredDevicesCount: Array.isArray(userDoc?.expoPushTokens) ? userDoc.expoPushTokens.length : 0
       }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Register a mobile device Expo push token for the logged-in user
+// @route   POST /api/notifications/register-device
+router.post('/register-device', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const token = String(req.body?.token || '').trim();
+    const platform = String(req.body?.platform || 'unknown').trim().slice(0, 32);
+    const deviceName = String(req.body?.deviceName || '').trim().slice(0, 120);
+
+    if (!token || !/^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$/.test(token)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid Expo push token is required.'
+      });
+    }
+
+    // Remove this token from any previous account on the same device
+    await User.updateMany(
+      { _id: { $ne: userId }, 'expoPushTokens.token': token },
+      { $pull: { expoPushTokens: { token } } }
+    );
+
+    const userDoc = await User.findById(userId);
+    if (!userDoc) {
+      return res.status(404).json({ success: false, message: 'User not found' });
+    }
+
+    const existing = Array.isArray(userDoc.expoPushTokens) ? userDoc.expoPushTokens : [];
+    const filtered = existing.filter((item) => item.token !== token);
+    filtered.push({
+      token,
+      platform,
+      deviceName,
+      updatedAt: new Date()
+    });
+    // Keep at most 10 most recent devices per user
+    userDoc.expoPushTokens = filtered.slice(-10);
+    await userDoc.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'Mobile push notification device registered successfully.',
+      registeredDevicesCount: userDoc.expoPushTokens.length
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Unregister a mobile device Expo push token (e.g., on sign-out)
+// @route   DELETE /api/notifications/register-device
+router.delete('/register-device', protect, async (req, res, next) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const token = String(req.body?.token || req.query?.token || '').trim();
+    if (!token) {
+      return res.status(400).json({ success: false, message: 'Push token is required.' });
+    }
+
+    await User.updateOne(
+      { _id: userId },
+      { $pull: { expoPushTokens: { token } } }
+    );
+
+    res.status(200).json({
+      success: true,
+      message: 'Mobile push notification device unregistered.'
     });
   } catch (error) {
     next(error);

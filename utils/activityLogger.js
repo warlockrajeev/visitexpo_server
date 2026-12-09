@@ -279,7 +279,7 @@ let lastHistoricalSyncAt = 0;
  */
 export async function syncHistoricalActivitiesToMonitor(force = false) {
   const now = Date.now();
-  if (!force && now - lastHistoricalSyncAt < 60 * 1000) {
+  if (!force && now - lastHistoricalSyncAt < 5 * 60 * 1000) {
     return { synced: 0, skippedCache: true };
   }
   lastHistoricalSyncAt = now;

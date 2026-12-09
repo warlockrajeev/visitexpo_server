@@ -9,7 +9,7 @@ const connectDB = async () => {
   const connString = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/visitexpo';
 
   const options = {
-    autoIndex: true, // Auto-build indexes in development, consider disabling in high-load production
+    autoIndex: process.env.NODE_ENV !== 'production', // Avoid runtime index-build overhead in production
     maxPoolSize: 10,  // Maintain up to 10 socket connections
     serverSelectionTimeoutMS: 5000, // Timeout after 5s instead of 30s
     socketTimeoutMS: 45000, // Close sockets after 45 seconds of inactivity

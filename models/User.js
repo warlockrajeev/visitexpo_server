@@ -232,6 +232,14 @@ const UserSchema = new mongoose.Schema(
     verificationToken: String,
     resetPasswordToken: String,
     resetPasswordExpires: Date,
+    expoPushTokens: [
+      {
+        token: { type: String, required: true, trim: true },
+        platform: { type: String, default: 'unknown' },
+        deviceName: { type: String, default: '' },
+        updatedAt: { type: Date, default: Date.now }
+      }
+    ],
     refreshTokens: [
       {
         token: String,

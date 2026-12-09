@@ -2532,24 +2532,48 @@ router.get('/rapid-users', async (req, res, next) => {
     }
 
     let userQuery = User.find(query)
-      .select('-password')
+      .select('name email workEmail phone company city role designation industry isVerified isActive isPhoneVerified createdAt organization authProvider')
       .populate('organization', 'name logo address contact gst description')
       .sort({ createdAt: -1 });
 
     const parsedLimit = parseInt(limit, 10);
     const parsedPage = Math.max(1, parseInt(page, 10) || 1);
     if (Number.isFinite(parsedLimit) && parsedLimit > 0) {
-      userQuery = userQuery.skip((parsedPage - 1) * parsedLimit).limit(parsedLimit);
+      userQuery = userQuery.skip((parsedPage - 1) * parsedLimit).limit(Math.min(parsedLimit, 500));
+    } else {
+      userQuery = userQuery.limit(1000);
     }
 
-    const [users, matchingTotal, orgCount, exhCount, visCount, dummyCount] = await Promise.all([
+    const [users, matchingTotal, roleStats] = await Promise.all([
       userQuery.lean(),
       User.countDocuments(query),
-      User.countDocuments({ role: 'organizer' }),
-      User.countDocuments({ role: 'exhibitor' }),
-      User.countDocuments({ role: 'visitor' }),
-      User.countDocuments({ email: { $regex: '@testexpo\\.in$', $options: 'i' } })
+      User.aggregate([
+        { $match: { role: { $in: nonAdminRoles } } },
+        {
+          $group: {
+            _id: null,
+            organizers: { $sum: { $cond: [{ $eq: ['$role', 'organizer'] }, 1, 0] } },
+            exhibitors: { $sum: { $cond: [{ $eq: ['$role', 'exhibitor'] }, 1, 0] } },
+            visitors: { $sum: { $cond: [{ $eq: ['$role', 'visitor'] }, 1, 0] } },
+            dummyUsers: {
+              $sum: {
+                $cond: [
+                  { $regexMatch: { input: { $ifNull: ['$email', ''] }, regex: /@testexpo\.in$/i } },
+                  1,
+                  0
+                ]
+              }
+            }
+          }
+        }
+      ])
     ]);
+
+    const statsRow = roleStats?.[0] || {};
+    const orgCount = statsRow.organizers || 0;
+    const exhCount = statsRow.exhibitors || 0;
+    const visCount = statsRow.visitors || 0;
+    const dummyCount = statsRow.dummyUsers || 0;
 
     res.status(200).json({
       success: true,
@@ -5580,7 +5604,12 @@ router.get('/activity-monitor', async (req, res, next) => {
       usersLimit = 10
     } = req.query;
 
-    await syncHistoricalActivitiesToMonitor(sync === 'true');
+    // Never block page load on historical backfill unless admin explicitly clicked Sync
+    if (sync === 'true') {
+      await syncHistoricalActivitiesToMonitor(true);
+    } else {
+      void syncHistoricalActivitiesToMonitor(false).catch(() => {});
+    }
 
     const query = {};
     const directoryMatch = {};

@@ -116,7 +116,109 @@ export const resolveEventOrganizer = async (eventOrId) => {
 };
 
 /**
- * Dispatches a push notification via the OneSignal REST API v2
+ * Dispatches native mobile push notifications (Android & iOS) via Expo Push Service
+ * to all registered Expo push tokens stored on the User document.
+ */
+export const sendExpoPush = async ({ userId, title, message, url, data = {} }) => {
+  try {
+    if (!userId) return { success: false, skipped: true, reason: 'missing_user_id' };
+
+    const userDoc = await User.findById(userId).select('expoPushTokens').lean();
+    const tokens = Array.isArray(userDoc?.expoPushTokens)
+      ? Array.from(
+          new Set(
+            userDoc.expoPushTokens
+              .map((entry) => String(entry?.token || '').trim())
+              .filter((t) => /^(ExponentPushToken|ExpoPushToken)\[[^\]]+\]$/.test(t))
+          )
+        )
+      : [];
+
+    if (tokens.length === 0) {
+      return { success: false, skipped: true, reason: 'no_mobile_tokens' };
+    }
+
+    const messages = tokens.map((to) => ({
+      to,
+      sound: 'default',
+      priority: 'high',
+      channelId: 'visitexpo_alerts',
+      title: String(title || 'VisitExpo Alert'),
+      body: String(message || 'You have a new update on VisitExpo.'),
+      data: {
+        ...data,
+        url: url || '/dashboard'
+      }
+    }));
+
+    const payload = JSON.stringify(messages);
+
+    const result = await new Promise((resolve) => {
+      const req = https.request(
+        {
+          hostname: 'exp.host',
+          path: '/--/api/v2/push/send',
+          method: 'POST',
+          headers: {
+            Accept: 'application/json',
+            'Accept-Encoding': 'gzip, deflate',
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Length': Buffer.byteLength(payload)
+          }
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (chunk) => {
+            body += chunk;
+          });
+          res.on('end', () => {
+            try {
+              const parsed = JSON.parse(body);
+              resolve({
+                success: res.statusCode >= 200 && res.statusCode < 300,
+                statusCode: res.statusCode,
+                data: parsed
+              });
+            } catch {
+              resolve({ success: false, statusCode: res.statusCode, raw: body });
+            }
+          });
+        }
+      );
+
+      req.on('error', (err) => {
+        console.warn('[ExpoPush] Request error:', err.message);
+        resolve({ success: false, error: err.message });
+      });
+
+      req.write(payload);
+      req.end();
+    });
+
+    // Prune invalid / unregistered mobile device tokens automatically
+    const tickets = Array.isArray(result?.data?.data) ? result.data.data : [];
+    const invalidTokens = [];
+    tickets.forEach((ticket, idx) => {
+      if (ticket?.status === 'error' && ticket?.details?.error === 'DeviceNotRegistered') {
+        if (tokens[idx]) invalidTokens.push(tokens[idx]);
+      }
+    });
+    if (invalidTokens.length > 0) {
+      await User.updateOne(
+        { _id: userId },
+        { $pull: { expoPushTokens: { token: { $in: invalidTokens } } } }
+      ).catch(() => {});
+    }
+
+    return { ...result, dispatchedTokens: tokens.length };
+  } catch (err) {
+    console.warn('[ExpoPush] Dispatch error:', err.message);
+    return { success: false, error: err.message };
+  }
+};
+
+/**
+ * Dispatches a push notification via OneSignal (Web) AND Expo Push Service (Mobile App).
  * @param {Object} options
  * @param {String} options.externalId - User's external ID (User _id)
  * @param {String} options.title - Notification heading
@@ -125,64 +227,78 @@ export const resolveEventOrganizer = async (eventOrId) => {
  * @param {Object} options.data - Custom payload data
  * @returns {Promise<Object>}
  */
-export const sendOneSignalPush = ({ externalId, title, message, url, data = {} }) => {
-  return new Promise((resolve, reject) => {
-    const payload = JSON.stringify({
-      app_id: ONESIGNAL_APP_ID,
-      target_channel: 'push',
-      include_aliases: {
-        external_id: [String(externalId)]
-      },
-      include_external_user_ids: [String(externalId)],
-      headings: {
-        en: title
-      },
-      contents: {
-        en: message
-      },
-      data,
-      url: url || 'https://client.visitexpo.in/dashboard'
-    });
+export const sendOneSignalPush = async ({ externalId, title, message, url, data = {} }) => {
+  const oneSignalPromise =
+    ONESIGNAL_APP_ID && ONESIGNAL_API_KEY
+      ? new Promise((resolve) => {
+          const payload = JSON.stringify({
+            app_id: ONESIGNAL_APP_ID,
+            target_channel: 'push',
+            include_aliases: {
+              external_id: [String(externalId)]
+            },
+            include_external_user_ids: [String(externalId)],
+            headings: {
+              en: title
+            },
+            contents: {
+              en: message
+            },
+            data,
+            url: url || 'https://client.visitexpo.in/dashboard'
+          });
 
-    const requestOptions = {
-      hostname: 'api.onesignal.com',
-      path: '/api/v1/notifications',
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Authorization': `Key ${ONESIGNAL_API_KEY}`,
-        'Content-Length': Buffer.byteLength(payload)
-      }
-    };
+          const requestOptions = {
+            hostname: 'api.onesignal.com',
+            path: '/api/v1/notifications',
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              Authorization: `Key ${ONESIGNAL_API_KEY}`,
+              'Content-Length': Buffer.byteLength(payload)
+            }
+          };
 
-    const req = https.request(requestOptions, (res) => {
-      let body = '';
-      res.on('data', (chunk) => {
-        body += chunk;
-      });
-      res.on('end', () => {
-        try {
-          const parsed = JSON.parse(body);
-          if (res.statusCode >= 200 && res.statusCode < 300) {
-            resolve({ success: true, statusCode: res.statusCode, data: parsed });
-          } else {
-            console.warn('[OneSignal] Push response non-200:', res.statusCode, parsed);
-            resolve({ success: false, statusCode: res.statusCode, error: parsed });
-          }
-        } catch (e) {
-          resolve({ success: false, statusCode: res.statusCode, raw: body });
-        }
-      });
-    });
+          const req = https.request(requestOptions, (res) => {
+            let body = '';
+            res.on('data', (chunk) => {
+              body += chunk;
+            });
+            res.on('end', () => {
+              try {
+                const parsed = JSON.parse(body);
+                if (res.statusCode >= 200 && res.statusCode < 300) {
+                  resolve({ success: true, statusCode: res.statusCode, data: parsed });
+                } else {
+                  console.warn('[OneSignal] Push response non-200:', res.statusCode, parsed);
+                  resolve({ success: false, statusCode: res.statusCode, error: parsed });
+                }
+              } catch (e) {
+                resolve({ success: false, statusCode: res.statusCode, raw: body });
+              }
+            });
+          });
 
-    req.on('error', (err) => {
-      console.error('[OneSignal] Push notification request error:', err.message);
-      resolve({ success: false, error: err.message });
-    });
+          req.on('error', (err) => {
+            console.error('[OneSignal] Push notification request error:', err.message);
+            resolve({ success: false, error: err.message });
+          });
 
-    req.write(payload);
-    req.end();
-  });
+          req.write(payload);
+          req.end();
+        })
+      : Promise.resolve({ success: false, skipped: true, reason: 'onesignal_not_configured' });
+
+  const [oneSignalResult, expoPushResult] = await Promise.all([
+    oneSignalPromise,
+    sendExpoPush({ userId: externalId, title, message, url, data })
+  ]);
+
+  return {
+    success: Boolean(oneSignalResult?.success || expoPushResult?.success),
+    oneSignal: oneSignalResult,
+    expoPush: expoPushResult
+  };
 };
 
 /**

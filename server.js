@@ -57,8 +57,8 @@ const server = app.listen(PORT, () => {
   }, 500);
   // Run background sync every 30 minutes
   setInterval(autoSyncWordPressEvents, 30 * 60 * 1000);
-  // Initial sync 20 seconds after boot so initial reads don't contend with bulk writes
-  setTimeout(autoSyncWordPressEvents, 20 * 1000);
+  // Initial sync 60 seconds after boot so initial reads don't contend with bulk writes
+  setTimeout(autoSyncWordPressEvents, 60 * 1000);
   // Run scheduled event reminder checks every 30 minutes
   setInterval(runScheduledEventReminders, 30 * 60 * 1000);
   // Initial check 10 seconds after boot
@@ -68,11 +68,9 @@ const server = app.listen(PORT, () => {
   setTimeout(runExhibitorEnquiryReminders, 15 * 1000);
 });
 
-// Handle unhandled promise rejections (e.g. lost db connection)
-process.on('unhandledRejection', (err, promise) => {
-  console.error(`Fatal Unhandled Rejection: ${err.message}`);
-  // Close server & exit process
-  server.close(() => process.exit(1));
+// Log unhandled promise rejections without crashing the live worker process on transient background errors
+process.on('unhandledRejection', (err) => {
+  console.error(`Unhandled Rejection: ${err?.message || err}`);
 });
 
 // Handle uncaught exceptions
