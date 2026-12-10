@@ -51,6 +51,18 @@ const EventSchema = new mongoose.Schema(
       type: String,
       default: ''
     },
+    bannerTitle: {
+      type: String,
+      default: ''
+    },
+    bannerCaption: {
+      type: String,
+      default: ''
+    },
+    bannerDescription: {
+      type: String,
+      default: ''
+    },
     bannerWidth: {
       type: Number,
       default: 1200
@@ -60,6 +72,17 @@ const EventSchema = new mongoose.Schema(
       default: 630
     },
     gallery: [String], // Array of Cloudinary URLs
+    galleryMeta: [
+      {
+        url: { type: String, default: '' },
+        alt: { type: String, default: '' },
+        title: { type: String, default: '' },
+        caption: { type: String, default: '' },
+        description: { type: String, default: '' },
+        width: { type: Number, default: null },
+        height: { type: Number, default: null }
+      }
+    ],
     brochurePdf: {
       type: String,
       default: ''

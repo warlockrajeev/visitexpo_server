@@ -3461,7 +3461,7 @@ router.put('/events/:id', async (req, res, next) => {
 
     // Editable fields
     const allowedFields = [
-      'title', 'slug', 'description', 'excerpt', 'banner', 'bannerAlt', 'bannerWidth', 'bannerHeight', 'gallery',
+      'title', 'slug', 'description', 'excerpt', 'banner', 'bannerAlt', 'bannerTitle', 'bannerCaption', 'bannerDescription', 'bannerWidth', 'bannerHeight', 'gallery', 'galleryMeta',
       'brochurePdf', 'promoVideoUrl', 'socials',
       'venue', 'address', 'city', 'state', 'country', 'lat', 'lng', 'startDate', 'endDate', 'timings',
       'industry', 'categories', 'tags', 'status', 'orgName', 'orgEmail', 'orgPhone',
