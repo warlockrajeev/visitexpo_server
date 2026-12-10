@@ -25,7 +25,7 @@ export const getRoleLabel = (role) => {
 };
 
 class AuthService {
-  async signup(name, email, password, orgName = '', role = 'organizer', phone = '', city = '', phoneVerificationToken = '', otpSessionId = '', otp = '', interests = [], workEmail = '', emailVerificationToken = '') {
+  async signup(name, email, password, orgName = '', role = 'organizer', phone = '', city = '', phoneVerificationToken = '', otpSessionId = '', otp = '', interests = [], workEmail = '', emailVerificationToken = '', workEmailVerificationToken = '') {
     // 1. Check if email already registered
     const normalizedEmail = (email || '').toLowerCase().trim();
     const existingUser = await UserRepository.findOne({ email: normalizedEmail });
@@ -80,6 +80,17 @@ class AuthService {
       if (existingWorkUser) {
         const err = new Error('This Work / Corporate Email is already registered with another Organiser account.');
         err.statusCode = 409;
+        throw err;
+      }
+      const isWorkEmailOtpValid =
+        (workEmailVerificationToken &&
+          EmailOtpService.validateWorkEmailVerificationToken(workEmailVerificationToken, normalizedWorkEmail)) ||
+        (normalizedWorkEmail === normalizedEmail &&
+          emailVerificationToken &&
+          EmailOtpService.validateEmailVerificationToken(emailVerificationToken, normalizedWorkEmail));
+      if (!isWorkEmailOtpValid) {
+        const err = new Error('Mandatory Work / Corporate Email OTP verification failed. Please verify your Work / Corporate Email with the 6-digit OTP sent to your inbox.');
+        err.statusCode = 400;
         throw err;
       }
     }
@@ -486,7 +497,7 @@ class AuthService {
     return true;
   }
 
-  async googleAuth({ email, name, role = 'organizer', organizationName, phone, city, website, company, designation, industry, interests = [], phoneVerificationToken, otpSessionId, otp, workEmail = '' }) {
+  async googleAuth({ email, name, role = 'organizer', organizationName, phone, city, website, company, designation, industry, interests = [], phoneVerificationToken, otpSessionId, otp, workEmail = '', workEmailVerificationToken = '' }) {
     if (!email) {
       const err = new Error('Email is required for Google authentication');
       err.statusCode = 400;
@@ -615,6 +626,15 @@ class AuthService {
         if (existingWorkUser) {
           const err = new Error('This Work / Corporate Email is already registered with another Organiser account.');
           err.statusCode = 409;
+          throw err;
+        }
+        const isGoogleWorkEmailOtpValid =
+          normalizedWorkEmail === normalizedEmail ||
+          (workEmailVerificationToken &&
+            EmailOtpService.validateWorkEmailVerificationToken(workEmailVerificationToken, normalizedWorkEmail));
+        if (!isGoogleWorkEmailOtpValid) {
+          const err = new Error('Mandatory Work / Corporate Email OTP verification failed. Please verify your Work / Corporate Email with the 6-digit OTP sent to your inbox.');
+          err.statusCode = 400;
           throw err;
         }
       }

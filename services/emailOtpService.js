@@ -11,6 +11,7 @@ import nodemailer from 'nodemailer';
 import EmailOtpVerification from '../models/EmailOtpVerification.js';
 import User from '../models/User.js';
 import ValidEmailService from './validEmailService.js';
+import { verifyGenuineCorporateWorkEmail } from '../utils/emailValidator.js';
 
 const EMAIL_PATTERN = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -53,13 +54,23 @@ const getZohoSender = () => ({
   name: sanitizeEnvValue(process.env.ZOHO_CPAAS_FROM_NAME) || 'VisitExpo'
 });
 
-const buildOtpEmailContent = ({ code, recipientName }) => {
+const buildOtpEmailContent = ({ code, recipientName, isWorkEmail = false }) => {
   const safeName = String(recipientName || '').trim().replace(/[<>]/g, '') || 'there';
-  const subject = `Your VisitExpo Email Verification Code: ${code}`;
+  const subject = isWorkEmail
+    ? `Your VisitExpo Work / Corporate Email Verification Code: ${code}`
+    : `Your VisitExpo Email Verification Code: ${code}`;
+  const heading = isWorkEmail
+    ? 'Verify Your Work / Corporate Email'
+    : 'Verify Your Email Address';
+  const bodyLead = isWorkEmail
+    ? 'Use the 6-digit One-Time Password (OTP) below to verify your Work / Corporate Email address and complete your VisitExpo Organiser registration:'
+    : 'Use the 6-digit One-Time Password (OTP) below to verify your email address and complete your VisitExpo registration:';
   const text = [
     `Hi ${safeName},`,
     '',
-    `Your VisitExpo registration verification code is: ${code}`,
+    isWorkEmail
+      ? `Your VisitExpo Work / Corporate Email verification code is: ${code}`
+      : `Your VisitExpo registration verification code is: ${code}`,
     '',
     'This 6-digit OTP is valid for 10 minutes. Please do not share it with anyone.',
     '',
@@ -87,7 +98,7 @@ const buildOtpEmailContent = ({ code, recipientName }) => {
                 VisitExpo Verification
               </div>
               <h1 style="margin:0;color:#ffffff;font-size:22px;font-weight:800;letter-spacing:-0.3px;">
-                Verify Your Email Address
+                ${heading}
               </h1>
             </td>
           </tr>
@@ -97,7 +108,7 @@ const buildOtpEmailContent = ({ code, recipientName }) => {
                 Hi <strong>${safeName}</strong>,
               </p>
               <p style="margin:0 0 24px 0;font-size:14px;color:#52525b;line-height:1.6;">
-                Use the 6-digit One-Time Password (OTP) below to verify your email address and complete your VisitExpo registration:
+                ${bodyLead}
               </p>
               <div style="background-color:#fefce8;border:2px dashed #eab308;border-radius:16px;padding:22px 16px;text-align:center;margin:0 0 24px 0;">
                 <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:1.4px;color:#a16207;margin-bottom:8px;">
@@ -481,6 +492,193 @@ export class EmailOtpService {
       const decoded = jwt.verify(token, getJwtSecret());
       return (
         decoded.purpose === 'registration_email_verification' &&
+        decoded.email === email
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Send 6-digit OTP to a genuine corporate Work Email during Organiser registration
+   */
+  static async sendWorkEmailOtp(workEmailInput, recipientName = '') {
+    const email = this.normalizeEmail(workEmailInput);
+    if (!this.isValidEmail(email)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Please enter a valid Work / Corporate Email address (e.g. name@yourcompany.com).'
+      };
+    }
+
+    const corpCheck = await verifyGenuineCorporateWorkEmail(email);
+    if (!corpCheck.valid) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: corpCheck.error || 'Please enter a genuine corporate work email address.'
+      };
+    }
+
+    const existingWorkUser = await User.findOne({ workEmail: email }).select('_id').lean();
+    if (existingWorkUser) {
+      return {
+        success: false,
+        statusCode: 409,
+        error: 'This Work / Corporate Email is already registered with another Organiser account.'
+      };
+    }
+
+    const otpKey = `work:${email}`;
+    const existingRecord = await EmailOtpVerification.findOne({ email: otpKey });
+    if (existingRecord && existingRecord.lastSentAt) {
+      const elapsedMs = Date.now() - new Date(existingRecord.lastSentAt).getTime();
+      if (elapsedMs < RESEND_COOLDOWN_MS) {
+        const waitSec = Math.max(1, Math.ceil((RESEND_COOLDOWN_MS - elapsedMs) / 1000));
+        return {
+          success: false,
+          statusCode: 429,
+          error: `Please wait ${waitSec} seconds before requesting another Work Email OTP.`
+        };
+      }
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const codeHash = await bcrypt.hash(code, 10);
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
+
+    await EmailOtpVerification.findOneAndUpdate(
+      { email: otpKey },
+      {
+        $set: {
+          codeHash,
+          attempts: 0,
+          lastSentAt: now,
+          expiresAt
+        }
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    const { subject, html, text } = buildOtpEmailContent({ code, recipientName, isWorkEmail: true });
+    const sendResult = await this.sendTransactionalEmail({
+      toEmail: email,
+      toName: recipientName,
+      subject,
+      html,
+      text
+    });
+
+    if (!sendResult.success) {
+      await EmailOtpVerification.deleteOne({ email: otpKey });
+      return {
+        success: false,
+        statusCode: 502,
+        error: sendResult.error
+          ? `Could not send verification email: ${sendResult.error}`
+          : 'Could not send Work Email verification OTP right now. Please try again.'
+      };
+    }
+
+    console.log(`[EmailOtpService] Work Email OTP dispatched to ${email} via ${sendResult.provider}`);
+    return {
+      success: true,
+      workEmail: email,
+      provider: sendResult.provider,
+      message: `6-digit verification code sent to ${email}`
+    };
+  }
+
+  /**
+   * Verify 6-digit Work / Corporate Email OTP and return signed JWT verification token
+   */
+  static async verifyWorkEmailOtp(workEmailInput, otpInput) {
+    const email = this.normalizeEmail(workEmailInput);
+    const otp = String(otpInput || '').trim();
+
+    if (!this.isValidEmail(email)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Please enter a valid Work / Corporate Email address.'
+      };
+    }
+
+    if (!/^\d{6}$/.test(otp)) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Please enter a valid 6-digit OTP code.'
+      };
+    }
+
+    const otpKey = `work:${email}`;
+    const record = await EmailOtpVerification.findOne({ email: otpKey });
+    if (!record || record.expiresAt <= new Date()) {
+      return {
+        success: false,
+        statusCode: 400,
+        error: 'Work Email OTP has expired or was not requested. Please request a new OTP.'
+      };
+    }
+
+    if (record.attempts >= MAX_VERIFY_ATTEMPTS) {
+      return {
+        success: false,
+        statusCode: 429,
+        error: 'Too many incorrect OTP attempts. Please request a new Work Email OTP.'
+      };
+    }
+
+    const isMatch = await bcrypt.compare(otp, record.codeHash);
+    if (!isMatch) {
+      record.attempts += 1;
+      await record.save();
+      const remaining = Math.max(0, MAX_VERIFY_ATTEMPTS - record.attempts);
+      return {
+        success: false,
+        statusCode: 400,
+        error:
+          remaining > 0
+            ? `Incorrect OTP code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            : 'Too many incorrect OTP attempts. Please request a new Work Email OTP.'
+      };
+    }
+
+    await EmailOtpVerification.deleteOne({ _id: record._id });
+
+    const workEmailVerificationToken = this.generateWorkEmailVerificationToken(email);
+    return {
+      success: true,
+      workEmail: email,
+      workEmailVerificationToken,
+      message: 'Work / Corporate Email verified successfully.'
+    };
+  }
+
+  static generateWorkEmailVerificationToken(workEmailInput) {
+    const email = this.normalizeEmail(workEmailInput);
+    return jwt.sign(
+      {
+        email,
+        purpose: 'registration_work_email_verification',
+        verifiedAt: Date.now()
+      },
+      getJwtSecret(),
+      { expiresIn: '30m' }
+    );
+  }
+
+  static validateWorkEmailVerificationToken(token, workEmailInput) {
+    if (!token || !workEmailInput) return false;
+    const email = this.normalizeEmail(workEmailInput);
+    try {
+      const decoded = jwt.verify(token, getJwtSecret());
+      return (
+        (decoded.purpose === 'registration_work_email_verification' ||
+          decoded.purpose === 'registration_email_verification') &&
         decoded.email === email
       );
     } catch {

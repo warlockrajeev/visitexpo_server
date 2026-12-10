@@ -225,6 +225,49 @@ router.post('/work-email/verify', authLimiter, async (req, res, next) => {
   }
 });
 
+// Registration Work / Corporate Email OTP Verification Endpoints (Zoho CPaaS + Corporate MX check)
+router.post('/work-email-otp/send', authLimiter, async (req, res, next) => {
+  try {
+    const { workEmail, name } = req.body || {};
+    if (!workEmail || !String(workEmail).trim()) {
+      return res.status(400).json({ success: false, error: 'Work / Corporate Email address is required' });
+    }
+
+    const result = await EmailOtpService.sendWorkEmailOtp(workEmail, name);
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({
+        success: false,
+        error: result.error
+      });
+    }
+
+    return res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post('/work-email-otp/verify', authLimiter, async (req, res, next) => {
+  try {
+    const { workEmail, otp } = req.body || {};
+    if (!workEmail || !otp) {
+      return res.status(400).json({ success: false, error: 'Work / Corporate Email and 6-digit OTP code are required' });
+    }
+
+    const result = await EmailOtpService.verifyWorkEmailOtp(workEmail, otp);
+    if (!result.success) {
+      return res.status(result.statusCode || 400).json({
+        success: false,
+        error: result.error
+      });
+    }
+
+    return res.status(200).json(result);
+  } catch (error) {
+    next(error);
+  }
+});
+
 // ============================================================================
 // REGISTRATION EMAIL OTP VERIFICATION ENDPOINTS (ValidEmail + Zoho CPaaS)
 // ============================================================================
@@ -410,7 +453,7 @@ router.post('/forgot-password/reset', authLimiter, async (req, res, next) => {
 
 router.post('/signup', authLimiter, async (req, res, next) => {
   try {
-    const { name, email, password, organizationName, role, phone, city, interests, phoneVerificationToken, emailVerificationToken, otpSessionId, otp, workEmail } = req.body;
+    const { name, email, password, organizationName, role, phone, city, interests, phoneVerificationToken, emailVerificationToken, workEmailVerificationToken, otpSessionId, otp, workEmail } = req.body;
     
     if (!name || !name.trim()) {
       return res.status(400).json({ success: false, error: 'Full Name is required' });
@@ -446,7 +489,7 @@ router.post('/signup', authLimiter, async (req, res, next) => {
       });
     }
 
-    const data = await AuthService.signup(name, email, password, resolvedOrgName, role, phone, city, phoneVerificationToken, otpSessionId, otp, interests, workEmail, emailVerificationToken);
+    const data = await AuthService.signup(name, email, password, resolvedOrgName, role, phone, city, phoneVerificationToken, otpSessionId, otp, interests, workEmail, emailVerificationToken, workEmailVerificationToken);
     
     // Set refresh token cookie
     setRefreshTokenCookie(res, data.refreshToken, req);
@@ -614,7 +657,8 @@ router.post('/google', authLimiter, async (req, res, next) => {
       phoneVerificationToken,
       otpSessionId,
       otp,
-      workEmail
+      workEmail,
+      workEmailVerificationToken
     } = req.body;
 
     if (!email) {
@@ -639,7 +683,8 @@ router.post('/google', authLimiter, async (req, res, next) => {
       phoneVerificationToken,
       otpSessionId,
       otp,
-      workEmail
+      workEmail,
+      workEmailVerificationToken
     });
 
     // Set refresh token cookie
