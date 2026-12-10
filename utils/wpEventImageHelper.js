@@ -106,87 +106,91 @@ export function isGenuineEventImageUrl(url, slug = '', title = '') {
   return isValidEventImageUrl(url) && !isMismatchedPoolImage(url, slug, title);
 }
 
+// Cooldown & in-flight deduplication so missing-image slugs never hammer WordPress or loop
+const wpImageLookupCache = new Map();
+const wpImageInFlight = new Map();
+const WP_IMAGE_NEGATIVE_TTL_MS = 30 * 60 * 1000; // 30 minutes before retrying a slug with no WP image
+const WP_IMAGE_POSITIVE_TTL_MS = 60 * 60 * 1000; // 60 minutes cache for resolved URL
+
 /**
- * Fetch the real featured image URL for an event directly from visitexpo.in WordPress.
- * Priority:
- *  1. WordPress oEmbed endpoint (/wp-json/oembed/1.0/embed?url=...) -> thumbnail_url
- *  2. Event page HTML <head> stream -> <meta property="og:image">
+ * Fetch the real featured image URL for an event directly from visitexpo.in WordPress JSON APIs.
+ * IMPORTANT: Never fetch /event/<slug>/ HTML because visitexpo.in redirects /event/<slug>/ ->
+ * https://client.visitexpo.in/expo/<slug>/ which caused a recursive self-DDoS loop back into api.visitexpo.in.
+ * Always use `redirect: 'manual'` on WordPress JSON endpoints so redirects back to client.visitexpo.in are impossible.
  */
-export async function fetchLiveWpEventImageWithStatus(slug, title = '', timeoutMs = 7000) {
-  const cleanSlug = String(slug || '').trim().replace(/^\/+|\/+$/g, '');
+export async function fetchLiveWpEventImageWithStatus(slug, title = '', timeoutMs = 5000) {
+  const cleanSlug = String(slug || '').trim().replace(/^\/+|\/+$/g, '').toLowerCase();
   if (!cleanSlug) return { url: '', rateLimited: false };
 
-  // 1. WordPress oEmbed API (lightweight JSON, fastest)
-  try {
-    const oembedUrl = `${WORDPRESS_URL}/wp-json/oembed/1.0/embed?url=${encodeURIComponent(`${WORDPRESS_URL}/event/${cleanSlug}/`)}`;
-    const res = await fetch(oembedUrl, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(Math.min(timeoutMs, 6000))
-    });
-    if (res.status === 403 || res.status === 429) {
-      return { url: '', rateLimited: true };
-    }
-    if (res.ok) {
-      const data = await res.json();
-      const thumb = normalizeEventImageUrl(data?.thumbnail_url || '');
-      if (isValidEventImageUrl(thumb) && !isMismatchedPoolImage(thumb, cleanSlug, title)) {
-        return { url: thumb, rateLimited: false };
-      }
-    }
-  } catch {}
-
-  // 2. HTML <head> og:image stream fallback
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const pageRes = await fetch(`${WORDPRESS_URL}/event/${cleanSlug}/`, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-      },
-      signal: controller.signal
-    });
-    if (pageRes.status === 403 || pageRes.status === 429) {
-      return { url: '', rateLimited: true };
-    }
-    if (pageRes.ok && pageRes.body) {
-      const reader = pageRes.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-      let foundUrl = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const ogMatch =
-          buffer.match(/property=["']og:image["'][^>]*content=["']([^"']+)["']/i) ||
-          buffer.match(/content=["']([^"']+)["'][^>]*property=["']og:image["']/i);
-        if (ogMatch && ogMatch[1]) {
-          foundUrl = normalizeEventImageUrl(ogMatch[1]);
-          controller.abort();
-          break;
-        }
-        if (buffer.includes('</head>') || buffer.length > 32000) {
-          controller.abort();
-          break;
-        }
-      }
-
-      if (
-        foundUrl &&
-        (foundUrl.includes('wp-content/uploads') || foundUrl.includes('res.cloudinary.com')) &&
-        isValidEventImageUrl(foundUrl) &&
-        !isMismatchedPoolImage(foundUrl, cleanSlug, title)
-      ) {
-        return { url: foundUrl, rateLimited: false };
-      }
-    }
-  } catch {} finally {
-    clearTimeout(timeout);
+  const now = Date.now();
+  const cached = wpImageLookupCache.get(cleanSlug);
+  if (cached && now < cached.expiresAt) {
+    return { url: cached.url, rateLimited: false };
   }
 
-  return { url: '', rateLimited: false };
+  if (wpImageInFlight.has(cleanSlug)) {
+    return wpImageInFlight.get(cleanSlug);
+  }
+
+  const runPromise = (async () => {
+    const reqTimeout = Math.min(timeoutMs, 4500);
+
+    // 1. WordPress oEmbed API (lightweight JSON, never follows redirects to client.visitexpo.in)
+    try {
+      const oembedUrl = `${WORDPRESS_URL}/wp-json/oembed/1.0/embed?url=${encodeURIComponent(`${WORDPRESS_URL}/event/${cleanSlug}/`)}`;
+      const res = await fetch(oembedUrl, {
+        headers: { Accept: 'application/json' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(reqTimeout)
+      });
+      if (res.status === 403 || res.status === 429) {
+        return { url: '', rateLimited: true };
+      }
+      if (res.ok) {
+        const data = await res.json();
+        const thumb = normalizeEventImageUrl(data?.thumbnail_url || '');
+        if (isValidEventImageUrl(thumb) && !isMismatchedPoolImage(thumb, cleanSlug, title)) {
+          wpImageLookupCache.set(cleanSlug, { url: thumb, expiresAt: Date.now() + WP_IMAGE_POSITIVE_TTL_MS });
+          return { url: thumb, rateLimited: false };
+        }
+      }
+    } catch {}
+
+    // 2. WordPress REST API /wp-json/wp/v2/event?slug=...&_embed=1 (pure JSON, never follows redirects)
+    try {
+      const wpRestUrl = `${WORDPRESS_URL}/wp-json/wp/v2/event?slug=${encodeURIComponent(cleanSlug)}&_embed=1`;
+      const res = await fetch(wpRestUrl, {
+        headers: { Accept: 'application/json' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(reqTimeout)
+      });
+      if (res.status === 403 || res.status === 429) {
+        return { url: '', rateLimited: true };
+      }
+      if (res.ok) {
+        const arr = await res.json();
+        const post = Array.isArray(arr) ? arr[0] : null;
+        const candidate = normalizeEventImageUrl(
+          post?._embedded?.['wp:featuredmedia']?.[0]?.source_url ||
+          post?.yoast_head_json?.og_image?.[0]?.url ||
+          ''
+        );
+        if (isValidEventImageUrl(candidate) && !isMismatchedPoolImage(candidate, cleanSlug, title)) {
+          wpImageLookupCache.set(cleanSlug, { url: candidate, expiresAt: Date.now() + WP_IMAGE_POSITIVE_TTL_MS });
+          return { url: candidate, rateLimited: false };
+        }
+      }
+    } catch {}
+
+    // Negative cache so we don't keep retrying events that have no WordPress image
+    wpImageLookupCache.set(cleanSlug, { url: '', expiresAt: Date.now() + WP_IMAGE_NEGATIVE_TTL_MS });
+    return { url: '', rateLimited: false };
+  })().finally(() => {
+    wpImageInFlight.delete(cleanSlug);
+  });
+
+  wpImageInFlight.set(cleanSlug, runPromise);
+  return runPromise;
 }
 
 export async function fetchLiveWpEventImage(slug, title = '', timeoutMs = 7000) {

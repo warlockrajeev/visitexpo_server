@@ -740,19 +740,18 @@ router.get('/:slug', wordpressLimiter, async (req, res, next) => {
 
     let resolvedBanner = WordPressDirectorySyncService.resolveEventBanner(event);
     if (!resolvedBanner && event.slug) {
-      const liveSynced = await Promise.race([
-        WordPressDirectorySyncService.syncSingleEventImageFromWordPress({
-          slug: event.slug,
-          wpPostId: event.wpPostId,
-          eventId: event._id,
-          title: event.title
-        }),
-        new Promise((resolve) => setTimeout(() => resolve(''), 3500))
-      ]).catch(() => '');
-      if (liveSynced) {
-        resolvedBanner = liveSynced;
-        RecommendationService.invalidateCache();
-      }
+      // Never block GET /api/events/:slug waiting 3.5s on external WordPress calls;
+      // trigger deduplicated, cooldown-guarded background resolution instead.
+      void WordPressDirectorySyncService.syncSingleEventImageFromWordPress({
+        slug: event.slug,
+        wpPostId: event.wpPostId,
+        eventId: event._id,
+        title: event.title
+      })
+        .then((liveSynced) => {
+          if (liveSynced) RecommendationService.invalidateCache();
+        })
+        .catch(() => {});
     }
     event.banner = resolvedBanner;
     event.isRealImage = Boolean(resolvedBanner);
