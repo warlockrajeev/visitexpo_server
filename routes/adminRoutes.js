@@ -2839,8 +2839,10 @@ router.get('/pending-summary', async (req, res, next) => {
     ]);
 
     const pendingExhibitors = pendingExhibitorsCount;
+    // Approval System (/moderation) only manages Exhibitors, Event Claims, and Event Submissions
+    // (Featured Organisers and Visitor Pass Requests have their own dedicated sidebar badges)
     const totalPending =
-      pendingOrganizers + pendingExhibitors + pendingClaims + pendingEvents + pendingFeatured + pendingPassRequests;
+      pendingOrganizers + pendingExhibitors + pendingClaims + pendingEvents;
 
     res.status(200).json({
       success: true,
