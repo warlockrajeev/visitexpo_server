@@ -85,6 +85,15 @@ const ExhibitorSchema = new mongoose.Schema(
       type: String,
       enum: ['active', 'inactive', 'not_subscribed'],
       default: 'inactive'
+    },
+    moderationArchived: {
+      type: Boolean,
+      default: false,
+      index: true
+    },
+    moderationArchivedAt: {
+      type: Date,
+      default: null
     }
   },
   {

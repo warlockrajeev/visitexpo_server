@@ -419,6 +419,15 @@ const EventSchema = new mongoose.Schema(
     rejectionReason: {
       type: String,
       default: ''
+    },
+    moderationArchived: {
+      type: Boolean,
+      default: false,
+      index: true
+    },
+    moderationArchivedAt: {
+      type: Date,
+      default: null
     }
   },
   {

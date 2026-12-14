@@ -722,6 +722,106 @@ router.get('/check-duplicate', async (req, res, next) => {
   }
 });
 
+// Generate B2B event description & SEO meta description via server-side Gemini API (keeps API key private)
+router.post('/generate-description', protect, async (req, res) => {
+  const title = String(req.body?.title || '').trim();
+  const category = String(req.body?.category || '').trim();
+  const industry = String(req.body?.industry || '').trim();
+  const city = String(req.body?.city || '').trim();
+  const venueName = String(req.body?.venueName || '').trim();
+
+  if (!title) {
+    return res.status(400).json({
+      success: false,
+      error: 'Event title is required to generate an AI description.'
+    });
+  }
+
+  const buildFallback = () => {
+    const safeCat = category || 'Trade & Industry';
+    const safeCity = city || 'New Delhi';
+    return {
+      description: `${title} is the premier international B2B gathering for **${safeCat}** pioneers, industry leaders, and enterprise buyers in ${safeCity}.\n\n## Key Expo Highlights\n• **150+ Interactive Exhibitor Stalls**: Explore cutting-edge product launches and live tech demos.\n• **C-Suite Keynotes & Panels**: Gain actionable strategic insights from 40+ global keynote speakers.\n• **High-Impact Networking Lounges**: Connect with pre-qualified buyers and strategic venture partners.\n\n## Who Should Attend\nDelegates, procurement directors, technology vendors, and enterprise investors looking to accelerate commercial growth and discover new supplier networks.\n\n> "Join over 5,000+ registered delegates driving the future of global trade and industrial transformation in ${safeCity}."`,
+      metaDescription: `Join ${title} in ${safeCity}. The premier B2B ${safeCat} expo featuring live demos, networking, and industry keynotes.`.slice(0, 155)
+    };
+  };
+
+  try {
+    const apiKey = String(process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(200).json({
+        success: true,
+        source: 'fallback',
+        data: buildFallback()
+      });
+    }
+
+    const model = String(process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const prompt = `You are a professional B2B copywriter for the international trade show and exhibition platform VisitExpo.
+Given the following event details:
+- Title: "${title}"
+- Category: "${category}"
+- Industry: "${industry}"
+- City: "${city}"
+- Venue: "${venueName}"
+
+Generate a compelling, professional B2B description for this event.
+IMPORTANT FORMATTING RULES:
+1. Do NOT include the event title as a heading (# Title) at the start; the title is already displayed in the hero banner.
+2. Structure the description into clear, well-spaced paragraphs with clean section headings (e.g. ## About the Expo, ## Key Expo Highlights, ## Who Should Attend, ## Venue & Networking).
+3. Use bullet points (• ) for key highlights, exhibitor benefits, or conference tracks.
+4. Use clean bold text (**key term**) sparingly for emphasis. Do not leave trailing or dangling asterisks or unclosed markdown symbols.
+5. Provide a short SEO meta description (under 150 characters).
+
+Return the result strictly as a JSON object with the following keys:
+{
+  "description": "The detailed B2B description",
+  "metaDescription": "The short SEO meta description (under 150 characters)"
+}
+Do not return any markdown code block wrapper around the JSON object. Just return raw JSON.`;
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: prompt }] }]
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+
+    if (!response.ok) {
+      throw new Error(`Gemini API responded with status ${response.status}`);
+    }
+
+    const resData = await response.json();
+    const textResponse = resData?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!textResponse) {
+      throw new Error('No content returned from Gemini');
+    }
+
+    const cleaned = textResponse.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const aiData = JSON.parse(cleaned);
+
+    return res.status(200).json({
+      success: true,
+      source: 'gemini',
+      data: {
+        description: String(aiData.description || '').trim() || buildFallback().description,
+        metaDescription: String(aiData.metaDescription || '').trim() || buildFallback().metaDescription
+      }
+    });
+  } catch (err) {
+    console.warn('[Events] Server-side Gemini description generation fallback:', err.message);
+    return res.status(200).json({
+      success: true,
+      source: 'fallback',
+      data: buildFallback()
+    });
+  }
+});
+
 // Get single event by slug
 router.get('/:slug', wordpressLimiter, async (req, res, next) => {
   try {

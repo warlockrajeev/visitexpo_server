@@ -129,6 +129,8 @@ const EVENT_MODERATION_SELECT = [
   'wpPostId',
   'wpUrl',
   'rejectionReason',
+  'moderationArchived',
+  'moderationArchivedAt',
   'status',
   'seo',
   'schedules',
@@ -2828,9 +2830,9 @@ router.get('/pending-summary', async (req, res, next) => {
       postponedEvents
     ] = await Promise.all([
       Promise.resolve(0),
-      Exhibitor.countDocuments({ status: 'pending' }),
-      Event.countDocuments({ isClaimed: true, status: 'draft' }),
-      Event.countDocuments({ status: 'draft', isClaimed: { $ne: true } }),
+      Exhibitor.countDocuments({ status: 'pending', moderationArchived: { $ne: true } }),
+      Event.countDocuments({ isClaimed: true, status: 'draft', moderationArchived: { $ne: true } }),
+      Event.countDocuments({ status: 'draft', isClaimed: { $ne: true }, moderationArchived: { $ne: true } }),
       FeaturedOrganizer.countDocuments({ status: 'pending' }),
       BoothRequest.countDocuments({ status: 'new' }),
       EventRequest.countDocuments({ status: 'new' }),
@@ -2859,6 +2861,108 @@ router.get('/pending-summary', async (req, res, next) => {
         totalPending
       }
     });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Get all archived moderation requests (Exhibitors, Event Claims, and Event Submissions)
+// @route   GET /api/admin/moderation/archived
+router.get('/moderation/archived', async (req, res, next) => {
+  try {
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
+
+    const [archivedExhibitors, archivedClaims, archivedEvents] = await Promise.all([
+      Exhibitor.find({ moderationArchived: true })
+        .populate('event', 'title city startDate venue')
+        .sort({ moderationArchivedAt: -1, updatedAt: -1 })
+        .limit(limit)
+        .lean(),
+      Event.find({ isClaimed: true, moderationArchived: true })
+        .select(EVENT_MODERATION_SELECT)
+        .populate('claimedBy', 'name email')
+        .populate('organizer', 'name contact')
+        .sort({ moderationArchivedAt: -1, updatedAt: -1 })
+        .limit(limit)
+        .lean(),
+      Event.find({ isClaimed: { $ne: true }, moderationArchived: true })
+        .select(EVENT_MODERATION_SELECT)
+        .populate('organizer', 'name contact')
+        .sort({ moderationArchivedAt: -1, updatedAt: -1 })
+        .limit(limit)
+        .lean()
+    ]);
+
+    res.status(200).json({
+      success: true,
+      data: {
+        exhibitors: archivedExhibitors,
+        claims: archivedClaims,
+        events: archivedEvents,
+        totalArchived:
+          archivedExhibitors.length + archivedClaims.length + archivedEvents.length
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Archive or restore a moderation request (Exhibitor, Event Claim, or Event Submission)
+// @route   PUT /api/admin/moderation/:type/:id/archive
+router.put('/moderation/:type/:id/archive', async (req, res, next) => {
+  try {
+    const { type, id } = req.params;
+    const archived = req.body?.archived !== false;
+    const updatePayload = {
+      moderationArchived: archived,
+      moderationArchivedAt: archived ? new Date() : null
+    };
+
+    if (type === 'exhibitors') {
+      const exhibitor = await Exhibitor.findByIdAndUpdate(
+        id,
+        { $set: updatePayload },
+        { new: true }
+      ).populate('event', 'title city startDate venue');
+
+      if (!exhibitor) {
+        return res.status(404).json({ success: false, error: 'Exhibitor request not found' });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: archived
+          ? 'Exhibitor request archived successfully.'
+          : 'Exhibitor request restored from archive.',
+        data: exhibitor
+      });
+    }
+
+    if (type === 'claims' || type === 'events') {
+      const event = await Event.findByIdAndUpdate(
+        id,
+        { $set: updatePayload },
+        { new: true }
+      )
+        .select(EVENT_MODERATION_SELECT)
+        .populate('claimedBy', 'name email')
+        .populate('organizer', 'name contact');
+
+      if (!event) {
+        return res.status(404).json({ success: false, error: 'Event moderation request not found' });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: archived
+          ? `${type === 'claims' ? 'Event claim' : 'Event request'} archived successfully.`
+          : `${type === 'claims' ? 'Event claim' : 'Event request'} restored from archive.`,
+        data: event
+      });
+    }
+
+    return res.status(400).json({ success: false, error: `Unsupported moderation type: ${type}` });
   } catch (error) {
     next(error);
   }
@@ -3013,7 +3117,7 @@ router.get('/organizer-history', async (req, res, next) => {
 // @route   GET /api/admin/pending-exhibitors
 router.get('/pending-exhibitors', async (req, res, next) => {
   try {
-    const pendingExhibitors = await Exhibitor.find({ status: 'pending' })
+    const pendingExhibitors = await Exhibitor.find({ status: 'pending', moderationArchived: { $ne: true } })
       .populate('event', 'title city startDate venue')
       .sort({ createdAt: -1 });
 
@@ -3168,7 +3272,10 @@ router.post('/send-notification', async (req, res, next) => {
 // @route   GET /api/admin/exhibitor-history
 router.get('/exhibitor-history', async (req, res, next) => {
   try {
-    const processedExhibitors = await Exhibitor.find({ status: { $in: ['approved', 'rejected'] } })
+    const processedExhibitors = await Exhibitor.find({
+      status: { $in: ['approved', 'rejected'] },
+      moderationArchived: { $ne: true }
+    })
       .populate('event', 'title city startDate venue')
       .sort({ updatedAt: -1 });
 
@@ -3186,7 +3293,7 @@ router.get('/exhibitor-history', async (req, res, next) => {
 router.get('/pending-claims', async (req, res, next) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
-    const pendingClaims = await Event.find({ isClaimed: true, status: 'draft' })
+    const pendingClaims = await Event.find({ isClaimed: true, status: 'draft', moderationArchived: { $ne: true } })
       .select(EVENT_MODERATION_SELECT)
       .populate('claimedBy', 'name email')
       .populate('organizer', 'name contact')
@@ -3208,7 +3315,7 @@ router.get('/pending-claims', async (req, res, next) => {
 router.get('/claim-history', async (req, res, next) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 150, 1), 500);
-    const claimHistory = await Event.find({ isClaimed: true, status: 'published' })
+    const claimHistory = await Event.find({ isClaimed: true, status: 'published', moderationArchived: { $ne: true } })
       .select(EVENT_MODERATION_SELECT)
       .populate('claimedBy', 'name email')
       .populate('organizer', 'name contact')
@@ -3641,7 +3748,7 @@ router.post('/events/:id/sync-wp', async (req, res, next) => {
 router.get('/pending-events', async (req, res, next) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
-    const pendingEvents = await Event.find({ status: 'draft', isClaimed: { $ne: true } })
+    const pendingEvents = await Event.find({ status: 'draft', isClaimed: { $ne: true }, moderationArchived: { $ne: true } })
       .select(EVENT_MODERATION_SELECT)
       .populate('organizer', 'name contact')
       .sort({ updatedAt: -1 })
@@ -3662,7 +3769,11 @@ router.get('/pending-events', async (req, res, next) => {
 router.get('/event-history', async (req, res, next) => {
   try {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 60, 1), 500);
-    const eventHistory = await Event.find({ status: { $in: ['published', 'cancelled'] }, isClaimed: { $ne: true } })
+    const eventHistory = await Event.find({
+      status: { $in: ['published', 'cancelled'] },
+      isClaimed: { $ne: true },
+      moderationArchived: { $ne: true }
+    })
       .select(EVENT_MODERATION_SELECT)
       .populate('organizer', 'name contact')
       .sort({ updatedAt: -1 })
@@ -3785,6 +3896,38 @@ router.post('/events/bulk-status', async (req, res, next) => {
         failedCount,
         action
       }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Bulk Archive or Restore Event Onboarding Submissions
+// @route   POST /api/admin/events/bulk-archive
+router.post('/events/bulk-archive', async (req, res, next) => {
+  try {
+    const { eventIds, archived = true } = req.body;
+    if (!Array.isArray(eventIds) || eventIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'eventIds array is required' });
+    }
+
+    const result = await Event.updateMany(
+      { _id: { $in: eventIds } },
+      {
+        $set: {
+          moderationArchived: Boolean(archived),
+          moderationArchivedAt: archived ? new Date() : null
+        }
+      }
+    );
+
+    const processedCount = result.modifiedCount ?? result.matchedCount ?? 0;
+    res.status(200).json({
+      success: true,
+      message: archived
+        ? `Archived ${processedCount} event request${processedCount !== 1 ? 's' : ''} successfully.`
+        : `Restored ${processedCount} event request${processedCount !== 1 ? 's' : ''} from archive.`,
+      data: { processedCount, archived: Boolean(archived) }
     });
   } catch (error) {
     next(error);
