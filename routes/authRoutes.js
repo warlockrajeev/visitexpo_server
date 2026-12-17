@@ -21,6 +21,7 @@ import { generateAccessToken, generateRefreshToken } from '../utils/jwt.js';
 import { isCorporateEmail, isUserCorporateEmail, verifyGenuineCorporateWorkEmail } from '../utils/emailValidator.js';
 import { sendWorkEmailVerificationCode, verifyWorkEmailCode } from '../services/workEmailVerificationService.js';
 import { resolveUserCompany, syncUserCompanyName } from '../services/companyProfileHelper.js';
+import { deleteUserAndAllPlatformData } from '../services/userDeletionService.js';
 import { logUserActivity } from '../utils/activityLogger.js';
 
 const router = express.Router();
@@ -1322,6 +1323,43 @@ router.post('/impersonate-exchange', async (req, res, next) => {
         authProvider: userDoc.authProvider || 'local',
         hasCustomPassword: userDoc.hasCustomPassword !== undefined ? userDoc.hasCustomPassword : true
       }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Self-service permanent account deletion (Apple App Store & Google Play compliance)
+// @route   DELETE /api/auth/account
+// @access  Private (Authenticated user)
+router.delete('/account', protect, async (req, res, next) => {
+  try {
+    const confirmText = String(req.body?.confirmText || '').trim().toUpperCase();
+    if (confirmText !== 'DELETE') {
+      return res.status(400).json({
+        success: false,
+        error: 'Please type DELETE to confirm permanent account deletion.'
+      });
+    }
+
+    const userDoc = await User.findById(req.user.id).select('role email name');
+    if (!userDoc) {
+      return res.status(404).json({ success: false, error: 'Account not found.' });
+    }
+    if (['super_admin', 'admin'].includes(String(userDoc.role || '').toLowerCase())) {
+      return res.status(403).json({
+        success: false,
+        error: 'Administrator accounts cannot be self-deleted from the mobile app.'
+      });
+    }
+
+    const summary = await deleteUserAndAllPlatformData(String(userDoc._id), null);
+    res.clearCookie('refreshToken');
+
+    return res.status(200).json({
+      success: true,
+      message: 'Your VisitExpo account and associated personal data have been permanently deleted.',
+      summary
     });
   } catch (error) {
     next(error);

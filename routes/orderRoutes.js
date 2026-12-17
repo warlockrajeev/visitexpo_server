@@ -323,6 +323,34 @@ router.post('/checkout', async (req, res, next) => {
 // ==========================================
 // PRIVATE ORGANIZER MANAGEMENT APIS
 // ==========================================
+// AUTHENTICATED BUYER'S OWN TICKET ORDERS & RECEIPTS
+// ==========================================
+router.get('/my-orders', protect, async (req, res, next) => {
+  try {
+    const email = String(req.user?.email || '').trim().toLowerCase();
+    if (!email) {
+      return res.status(200).json({ success: true, data: [] });
+    }
+    const docs = await Order.find({ 'buyer.email': email })
+      .populate('items.ticket', 'title type price currency')
+      .populate({
+        path: 'event',
+        select: 'title slug startDate endDate venue city country timings banner organizer',
+        populate: { path: 'organizer', select: 'name' }
+      })
+      .sort({ createdAt: -1 })
+      .limit(100);
+
+    res.status(200).json({
+      success: true,
+      data: docs
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ==========================================
 router.use(protect);
 router.use(authorize('super_admin', 'organizer', 'event_manager', 'sales_team'));
 
