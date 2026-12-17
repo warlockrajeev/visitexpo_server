@@ -6,6 +6,7 @@
 import express from 'express';
 import Category from '../models/Category.js';
 import Event from '../models/Event.js';
+import { WP_CATEGORY_TREE, WP_CATEGORY_SLUG_MAP } from '../utils/wpTaxonomies.js';
 
 const router = express.Router();
 
@@ -146,28 +147,137 @@ router.get('/', async (req, res) => {
       }
     }
 
-    // Merge default and custom
-    const result = [
-      ...DEFAULT_PRESET_CATEGORIES,
-      ...customCats.map(c => ({
+    // Merge default and custom (allowing DB overrides for edited default categories)
+    const dbByKey = new Map();
+    customCats.forEach((c) => {
+      if (c.slug) dbByKey.set(String(c.slug).toLowerCase(), c);
+      if (c.name) dbByKey.set(String(c.name).toLowerCase(), c);
+    });
+    const usedDbIds = new Set();
+
+    const mergedDefaults = DEFAULT_PRESET_CATEGORIES.map((def) => {
+      const override = dbByKey.get(def.slug.toLowerCase()) || dbByKey.get(def.name.toLowerCase());
+      if (override) {
+        usedDbIds.add(String(override._id));
+        return {
+          _id: override._id,
+          name: override.name || def.name,
+          slug: override.slug || def.slug,
+          description: override.description || def.description,
+          scope: override.scope || override.description || def.description,
+          subSectors: Array.isArray(override.subSectors) && override.subSectors.length ? override.subSectors : def.subSectors,
+          topHubs: Array.isArray(override.topHubs) && override.topHubs.length ? override.topHubs : ['New Delhi', 'Mumbai', 'Bengaluru'],
+          icon: override.icon || def.icon,
+          color: override.color || def.color,
+          isCustom: false
+        };
+      }
+      return def;
+    });
+
+    const remainingCustoms = customCats
+      .filter((c) => !usedDbIds.has(String(c._id)))
+      .map((c) => ({
         _id: c._id,
         name: c.name,
         slug: c.slug,
         description: c.description || `Exhibitions and expos in ${c.name}.`,
         scope: c.scope || c.description || `Specialized trade fairs in ${c.name}.`,
         subSectors: c.subSectors || [],
+        topHubs: c.topHubs || ['New Delhi', 'Mumbai', 'Bengaluru'],
         icon: c.icon || 'Tag',
         color: c.color || '#f59e0b',
-        isCustom: true,
+        isCustom: c.isCustom !== false,
         createdAt: c.createdAt
-      }))
-    ];
+      }));
+
+    // Merge canonical WordPress taxonomy parents & sub-categories (e.g. Wedding, Laundry, etc.)
+    const combined = [...mergedDefaults, ...remainingCustoms];
+    const seenKeys = new Set();
+    combined.forEach((c) => {
+      if (c.name) seenKeys.add(String(c.name).trim().toLowerCase());
+      if (c.slug) seenKeys.add(String(c.slug).trim().toLowerCase());
+    });
+
+    const addWpTaxonomyCat = (rawName, parentName = null, children = []) => {
+      const cleanName = String(rawName || '').trim();
+      if (!cleanName) return;
+      const catSlug = WP_CATEGORY_SLUG_MAP[cleanName] || slugify(cleanName);
+      if (seenKeys.has(cleanName.toLowerCase()) || (catSlug && seenKeys.has(catSlug.toLowerCase()))) {
+        return;
+      }
+      seenKeys.add(cleanName.toLowerCase());
+      if (catSlug) seenKeys.add(catSlug.toLowerCase());
+      combined.push({
+        name: cleanName,
+        slug: catSlug,
+        description: parentName
+          ? `Exhibitions and expos specializing in ${cleanName} (${parentName}).`
+          : `Exhibitions and expos in ${cleanName}.`,
+        scope: parentName
+          ? `Events and exhibitions specializing in ${cleanName} under ${parentName}.`
+          : `Specialized trade fairs in ${cleanName}.`,
+        subSectors: Array.isArray(children) && children.length > 0 ? children : [parentName || `General ${cleanName}`],
+        topHubs: ['New Delhi', 'Mumbai', 'Bengaluru'],
+        icon: 'Tag',
+        color: '#f59e0b',
+        isCustom: false
+      });
+    };
+
+    Object.entries(WP_CATEGORY_TREE || {}).forEach(([parentName, subCats]) => {
+      addWpTaxonomyCat(parentName, null, Array.isArray(subCats) ? subCats : []);
+      if (Array.isArray(subCats)) {
+        subCats.forEach((childName) => addWpTaxonomyCat(childName, parentName, []));
+      }
+    });
+
+    // Attach accurate live event counts from published MongoDB events
+    const publishedEvents = await Event.find(
+      { status: { $nin: ['cancelled', 'draft', 'pending', 'rejected'] } },
+      'category categories'
+    ).lean();
+
+    const countByKey = new Map();
+    publishedEvents.forEach((ev) => {
+      const evKeys = new Set();
+      if (ev.category) {
+        const name = String(ev.category).trim().toLowerCase();
+        if (name) {
+          evKeys.add(name);
+          evKeys.add(slugify(name));
+        }
+      }
+      if (Array.isArray(ev.categories)) {
+        ev.categories.forEach((catVal) => {
+          const name = String(catVal || '').trim().toLowerCase();
+          if (name) {
+            evKeys.add(name);
+            evKeys.add(slugify(name));
+          }
+        });
+      }
+      evKeys.forEach((k) => {
+        countByKey.set(k, (countByKey.get(k) || 0) + 1);
+      });
+    });
+
+    const result = combined.map((cat) => {
+      const nKey = String(cat.name || '').trim().toLowerCase();
+      const sKey = String(cat.slug || '').trim().toLowerCase();
+      const liveCount = Math.max(countByKey.get(nKey) || 0, countByKey.get(sKey) || 0);
+      return {
+        ...cat,
+        count: liveCount
+      };
+    });
 
     return res.json({
       success: true,
       data: {
         categories: result,
-        total: result.length
+        total: result.length,
+        totalEvents: publishedEvents.length
       }
     });
   } catch (err) {
@@ -219,6 +329,159 @@ router.post('/', async (req, res) => {
     });
   } catch (err) {
     console.error('[categoryRoutes] POST / error:', err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * @desc Update an existing category (name, scope, description, subSectors, topHubs, color)
+ * @route PUT /api/categories/:identifier
+ */
+router.put('/:identifier', async (req, res) => {
+  try {
+    const rawIdentifier = decodeURIComponent(String(req.params.identifier || '')).trim();
+    if (!rawIdentifier) {
+      return res.status(400).json({ success: false, error: 'Category identifier is required.' });
+    }
+
+    const { name, description, scope, subSectors, topHubs, color, icon, originalName } = req.body || {};
+    const escapedId = rawIdentifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    let category = null;
+    if (/^[0-9a-fA-F]{24}$/.test(rawIdentifier)) {
+      category = await Category.findById(rawIdentifier);
+    }
+    if (!category) {
+      category = await Category.findOne({
+        $or: [
+          { slug: rawIdentifier.toLowerCase() },
+          { name: { $regex: new RegExp(`^${escapedId}$`, 'i') } }
+        ]
+      });
+    }
+
+    const presetMatch = DEFAULT_PRESET_CATEGORIES.find(
+      (c) =>
+        c.slug.toLowerCase() === rawIdentifier.toLowerCase() ||
+        c.name.toLowerCase() === rawIdentifier.toLowerCase() ||
+        (originalName && c.name.toLowerCase() === String(originalName).trim().toLowerCase())
+    );
+
+    const previousName = category?.name || presetMatch?.name || String(originalName || rawIdentifier).trim();
+    const nextName = (name !== undefined ? String(name) : previousName).trim();
+    if (!nextName) {
+      return res.status(400).json({ success: false, error: 'Category name cannot be empty.' });
+    }
+
+    const nextSlug = slugify(nextName) || category?.slug || presetMatch?.slug || `cat-${Date.now()}`;
+    const escapedNextName = nextName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const duplicate = await Category.findOne({
+      ...(category ? { _id: { $ne: category._id } } : {}),
+      $or: [
+        { name: { $regex: new RegExp(`^${escapedNextName}$`, 'i') } },
+        { slug: nextSlug }
+      ]
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        error: `Another category named "${duplicate.name}" already exists.`
+      });
+    }
+
+    const normalizedSubSectors = Array.isArray(subSectors)
+      ? subSectors.map((s) => String(s).trim()).filter(Boolean)
+      : typeof subSectors === 'string'
+        ? subSectors.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+
+    const normalizedTopHubs = Array.isArray(topHubs)
+      ? topHubs.map((h) => String(h).trim()).filter(Boolean)
+      : typeof topHubs === 'string'
+        ? topHubs.split(',').map((h) => h.trim()).filter(Boolean)
+        : undefined;
+
+    if (category) {
+      category.name = nextName;
+      category.slug = presetMatch ? category.slug || presetMatch.slug : nextSlug;
+      if (description !== undefined) category.description = String(description).trim();
+      if (scope !== undefined) category.scope = String(scope).trim();
+      if (normalizedSubSectors !== undefined) category.subSectors = normalizedSubSectors;
+      if (normalizedTopHubs !== undefined) category.topHubs = normalizedTopHubs;
+      if (color !== undefined && String(color).trim()) category.color = String(color).trim();
+      if (icon !== undefined && String(icon).trim()) category.icon = String(icon).trim();
+      await category.save();
+    } else {
+      category = await Category.create({
+        name: nextName,
+        slug: presetMatch ? presetMatch.slug : nextSlug,
+        isCustom: !presetMatch,
+        description:
+          description !== undefined
+            ? String(description).trim()
+            : presetMatch?.description || `Exhibitions and expos specialized in ${nextName}.`,
+        scope:
+          scope !== undefined
+            ? String(scope).trim()
+            : presetMatch?.description || `Trade shows and exhibitions in ${nextName}.`,
+        subSectors:
+          normalizedSubSectors !== undefined
+            ? normalizedSubSectors
+            : presetMatch?.subSectors || ['General ' + nextName],
+        topHubs:
+          normalizedTopHubs !== undefined
+            ? normalizedTopHubs
+            : ['New Delhi', 'Mumbai', 'Bengaluru'],
+        icon: icon || presetMatch?.icon || 'Tag',
+        color: color || presetMatch?.color || '#f59e0b'
+      });
+    }
+
+    // Cascade category rename across all MongoDB events referencing the previous name
+    let updatedEventsCount = 0;
+    if (previousName && previousName !== nextName) {
+      const escapedPrev = previousName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const prevRegex = new RegExp(`^${escapedPrev}$`, 'i');
+      const matchedEvents = await Event.find({
+        $or: [{ category: prevRegex }, { categories: prevRegex }]
+      }).select('_id category categories');
+
+      const bulkOps = matchedEvents.map((ev) => {
+        const nextCats = Array.from(
+          new Set(
+            (Array.isArray(ev.categories) ? ev.categories : [])
+              .map((c) => (prevRegex.test(String(c || '').trim()) ? nextName : c))
+              .filter(Boolean)
+          )
+        );
+        if (!nextCats.includes(nextName)) nextCats.unshift(nextName);
+        return {
+          updateOne: {
+            filter: { _id: ev._id },
+            update: {
+              $set: {
+                category: prevRegex.test(String(ev.category || '').trim()) ? nextName : ev.category || nextName,
+                categories: nextCats
+              }
+            }
+          }
+        };
+      });
+
+      if (bulkOps.length > 0) {
+        const bulkRes = await Event.bulkWrite(bulkOps, { ordered: false });
+        updatedEventsCount = bulkRes.modifiedCount || bulkOps.length;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Category "${nextName}" updated successfully.`,
+      updatedEventsCount,
+      data: category
+    });
+  } catch (err) {
+    console.error('[categoryRoutes] PUT error:', err);
     return res.status(500).json({ success: false, error: err.message });
   }
 });

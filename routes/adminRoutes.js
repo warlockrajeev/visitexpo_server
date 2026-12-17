@@ -43,6 +43,7 @@ import {
 import { syncEventToWordPress } from '../services/WordPressSyncService.js';
 import WordPressDirectorySyncService from '../services/WordPressDirectorySyncService.js';
 import { verifyAccessToken } from '../utils/jwt.js';
+import { WP_CATEGORY_TREE, WP_CATEGORY_SLUG_MAP } from '../utils/wpTaxonomies.js';
 import { isCorporateEmail } from '../utils/emailValidator.js';
 import jwt from 'jsonwebtoken';
 
@@ -373,16 +374,56 @@ async function _computeAggregatedCategories() {
 
   const catMap = {};
   const seenKeysByCat = {};
+  const coreBySlug = new Map();
+  const catKeyToName = new Map();
+
+  const registerCatKey = (catName, catSlug) => {
+    if (catName) catKeyToName.set(String(catName).trim().toLowerCase(), catName);
+    if (catSlug) catKeyToName.set(String(catSlug).trim().toLowerCase(), catName);
+  };
+
   CATEGORIES_META.forEach(c => {
+    coreBySlug.set(String(c.slug || '').toLowerCase(), c.name);
     catMap[c.name] = {
       ...c,
       isCustom: false,
       events: []
     };
     seenKeysByCat[c.name] = new Set();
+    registerCatKey(c.name, c.slug);
   });
 
   (customCategories || []).forEach(c => {
+    const matchedCoreName =
+      (c.slug && coreBySlug.get(String(c.slug).toLowerCase())) ||
+      (catMap[c.name] ? c.name : null);
+
+    if (matchedCoreName && catMap[matchedCoreName]) {
+      const existingCore = catMap[matchedCoreName];
+      const nextKey = c.name || matchedCoreName;
+      if (nextKey !== matchedCoreName) {
+        delete catMap[matchedCoreName];
+        delete seenKeysByCat[matchedCoreName];
+      }
+      catMap[nextKey] = {
+        ...existingCore,
+        _id: String(c._id),
+        name: nextKey,
+        slug: c.slug || existingCore.slug,
+        description: c.description || existingCore.description || existingCore.scope,
+        scope: c.scope || c.description || existingCore.scope,
+        subSectors: Array.isArray(c.subSectors) && c.subSectors.length ? c.subSectors : existingCore.subSectors,
+        topHubs: Array.isArray(c.topHubs) && c.topHubs.length ? c.topHubs : existingCore.topHubs,
+        icon: c.icon || existingCore.icon || 'Tag',
+        color: c.color || existingCore.color || '#f59e0b',
+        isCustom: false,
+        events: existingCore.events || []
+      };
+      seenKeysByCat[nextKey] = new Set();
+      registerCatKey(nextKey, catMap[nextKey].slug);
+      return;
+    }
+
     catMap[c.name] = {
       _id: String(c._id),
       name: c.name,
@@ -390,62 +431,125 @@ async function _computeAggregatedCategories() {
       description: c.description || `Expos and conventions focused on ${c.name}.`,
       scope: c.scope || c.description || `Events and exhibitions specializing in ${c.name}.`,
       subSectors: c.subSectors || [],
+      topHubs: Array.isArray(c.topHubs) && c.topHubs.length ? c.topHubs : ['New Delhi', 'Mumbai', 'Bengaluru'],
       icon: c.icon || 'Tag',
       color: c.color || '#f59e0b',
       bg: 'bg-amber-500/10',
-      isCustom: true,
+      isCustom: c.isCustom !== false,
       events: []
     };
     seenKeysByCat[c.name] = new Set();
+    registerCatKey(c.name, c.slug);
   });
+
+  // Ensure all canonical WordPress taxonomy parent & sub-categories (e.g. Wedding, Laundry, Hospitality, etc.)
+  // appear in the Admin Categories directory just like in the Event Edit / Wizard category dropdown.
+  const ensureTaxonomyCategory = (rawName, parentName = null, children = []) => {
+    const cleanName = String(rawName || '').trim();
+    if (!cleanName) return;
+    const catSlug =
+      WP_CATEGORY_SLUG_MAP[cleanName] ||
+      cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    if (catKeyToName.has(cleanName.toLowerCase()) || (catSlug && catKeyToName.has(catSlug.toLowerCase()))) {
+      return;
+    }
+    catMap[cleanName] = {
+      name: cleanName,
+      slug: catSlug,
+      description: parentName
+        ? `Expos and conventions specializing in ${cleanName} (${parentName}).`
+        : `Expos and conventions focused on ${cleanName}.`,
+      scope: parentName
+        ? `Events and exhibitions specializing in ${cleanName} under ${parentName}.`
+        : `Events and exhibitions specializing in ${cleanName}.`,
+      subSectors: Array.isArray(children) && children.length > 0 ? children : [parentName || `General ${cleanName}`],
+      topHubs: ['New Delhi', 'Mumbai', 'Bengaluru'],
+      icon: 'Tag',
+      color: '#f59e0b',
+      bg: 'bg-amber-500/10',
+      isCustom: false,
+      events: []
+    };
+    seenKeysByCat[cleanName] = new Set();
+    registerCatKey(cleanName, catSlug);
+  };
+
+  Object.entries(WP_CATEGORY_TREE || {}).forEach(([parentName, subCats]) => {
+    ensureTaxonomyCategory(parentName, null, Array.isArray(subCats) ? subCats : []);
+    if (Array.isArray(subCats)) {
+      subCats.forEach((childName) => ensureTaxonomyCategory(childName, parentName, []));
+    }
+  });
+
+  const uniqueEventKeys = new Set();
 
   (mongoEvents || []).forEach(me => {
     if (isEventDeleted(me._id, me.slug, me.title, me.wpPostId)) return;
-    const catName = Array.isArray(me.categories) && me.categories[0]
-      ? me.categories[0]
-      : (me.category || (Array.isArray(me.categories) ? me.categories[0] : me.categories) || 'Trade & Industry');
-
-    if (catName && !catMap[catName]) {
-      catMap[catName] = {
-        name: catName,
-        slug: catName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
-        description: `Expos and conventions focused on ${catName}.`,
-        scope: `Events and exhibitions specializing in ${catName}.`,
-        subSectors: ['General ' + catName],
-        icon: 'Tag',
-        color: '#f59e0b',
-        bg: 'bg-amber-500/10',
-        isCustom: true,
-        events: []
-      };
-      seenKeysByCat[catName] = new Set();
-    }
-
-    const matchedCat = catMap[catName] ? catName : inferCategory(me.title, me.description);
-    const dedupeKey = me.slug || String(me._id);
-    const seenSet = seenKeysByCat[matchedCat];
-
-    if (catMap[matchedCat] && seenSet && !seenSet.has(dedupeKey)) {
-      seenSet.add(dedupeKey);
-      const realMongoImg = me.banner || me.coverImage || me.thumbnail || me.image || getWpImage(me.slug, me._id, me.wpPostId, me.title);
-      catMap[matchedCat].events.push({
-        id: String(me._id),
-        title: me.title,
-        slug: me.slug,
-        category: matchedCat,
-        venue: me.venue || 'Convention Center',
-        city: me.city || 'India',
-        image: realMongoImg,
-        banner: realMongoImg,
-        startDate: me.startDate,
-        endDate: me.endDate,
-        dates: me.startDate ? new Date(me.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Upcoming',
-        organizer: me.organizerName || me.orgName || 'Platform Tenant',
-        status: me.status || 'published',
-        wpUrl: me.wpUrl || '',
-        isWordPress: Boolean(me.wpPostId)
+    const rawCatNames = [];
+    if (Array.isArray(me.categories) && me.categories.length > 0) {
+      me.categories.forEach((c) => {
+        const s = String(c || '').trim();
+        if (s) rawCatNames.push(s);
       });
     }
+    if (me.category && String(me.category).trim()) {
+      const s = String(me.category).trim();
+      if (!rawCatNames.some((x) => x.toLowerCase() === s.toLowerCase())) {
+        rawCatNames.push(s);
+      }
+    }
+    if (rawCatNames.length === 0) {
+      rawCatNames.push('Trade & Industry');
+    }
+
+    const dedupeKey = me.slug || String(me._id);
+    uniqueEventKeys.add(dedupeKey);
+    const realMongoImg = me.banner || me.coverImage || me.thumbnail || me.image || getWpImage(me.slug, me._id, me.wpPostId, me.title);
+
+    rawCatNames.forEach((rawCatName) => {
+      const catSlug = rawCatName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      let matchedCat = catKeyToName.get(rawCatName.toLowerCase()) || catKeyToName.get(catSlug);
+
+      if (!matchedCat) {
+        catMap[rawCatName] = {
+          name: rawCatName,
+          slug: catSlug,
+          description: `Expos and conventions focused on ${rawCatName}.`,
+          scope: `Events and exhibitions specializing in ${rawCatName}.`,
+          subSectors: ['General ' + rawCatName],
+          icon: 'Tag',
+          color: '#f59e0b',
+          bg: 'bg-amber-500/10',
+          isCustom: true,
+          events: []
+        };
+        seenKeysByCat[rawCatName] = new Set();
+        registerCatKey(rawCatName, catSlug);
+        matchedCat = rawCatName;
+      }
+
+      const seenSet = seenKeysByCat[matchedCat];
+      if (catMap[matchedCat] && seenSet && !seenSet.has(dedupeKey)) {
+        seenSet.add(dedupeKey);
+        catMap[matchedCat].events.push({
+          id: String(me._id),
+          title: me.title,
+          slug: me.slug,
+          category: matchedCat,
+          venue: me.venue || 'Convention Center',
+          city: me.city || 'India',
+          image: realMongoImg,
+          banner: realMongoImg,
+          startDate: me.startDate,
+          endDate: me.endDate,
+          dates: me.startDate ? new Date(me.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'Upcoming',
+          organizer: me.organizerName || me.orgName || 'Platform Tenant',
+          status: me.status || 'published',
+          wpUrl: me.wpUrl || '',
+          isWordPress: Boolean(me.wpPostId)
+        });
+      }
+    });
   });
 
   const categories = Object.values(catMap).map(c => ({
@@ -455,6 +559,8 @@ async function _computeAggregatedCategories() {
     description: c.description,
     scope: c.scope,
     subSectors: c.subSectors,
+    topHubs: c.topHubs || ['New Delhi', 'Mumbai', 'Bengaluru'],
+    notableExpos: c.notableExpos || [],
     icon: c.icon,
     color: c.color,
     bg: c.bg,
@@ -463,7 +569,7 @@ async function _computeAggregatedCategories() {
     events: c.events
   }));
 
-  const totalEvents = categories.reduce((sum, c) => sum + c.count, 0);
+  const totalEvents = uniqueEventKeys.size || categories.reduce((sum, c) => sum + c.count, 0);
 
   const result = {
     totalCategories: categories.length,
@@ -1566,13 +1672,175 @@ router.get('/dashboard', async (req, res, next) => {
 // @route   GET /api/admin/categories
 router.get('/categories', async (req, res, next) => {
   try {
-    const data = await getAggregatedCategories();
+    const forceRefresh = req.query.refresh === 'true' || !!req.query.t;
+    const data = await getAggregatedCategories({ forceRefresh });
     res.status(200).json({
       success: true,
       data
     });
   } catch (error) {
     next(error);
+  }
+});
+
+// @desc    Update/edit a category (name, scope, description, subSectors, topHubs, color) & cascade rename to events
+// @route   PUT /api/admin/categories/:identifier
+router.put('/categories/:identifier', async (req, res) => {
+  try {
+    const rawIdentifier = decodeURIComponent(String(req.params.identifier || '')).trim();
+    if (!rawIdentifier) {
+      return res.status(400).json({ success: false, error: 'Category identifier is required.' });
+    }
+
+    const { name, description, scope, subSectors, topHubs, color, icon, originalName } = req.body || {};
+    const escapedId = rawIdentifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    let category = null;
+    if (/^[0-9a-fA-F]{24}$/.test(rawIdentifier)) {
+      category = await Category.findById(rawIdentifier);
+    }
+    if (!category) {
+      category = await Category.findOne({
+        $or: [
+          { slug: rawIdentifier.toLowerCase() },
+          { name: { $regex: new RegExp(`^${escapedId}$`, 'i') } }
+        ]
+      });
+    }
+
+    const coreMatch = CATEGORIES_META.find(
+      (c) =>
+        c.slug.toLowerCase() === rawIdentifier.toLowerCase() ||
+        c.name.toLowerCase() === rawIdentifier.toLowerCase() ||
+        (originalName && c.name.toLowerCase() === String(originalName).trim().toLowerCase())
+    );
+
+    const previousName = category?.name || coreMatch?.name || String(originalName || rawIdentifier).trim();
+    const nextName = (name !== undefined ? String(name) : previousName).trim();
+    if (!nextName) {
+      return res.status(400).json({ success: false, error: 'Category name cannot be empty.' });
+    }
+
+    const slugifyCat = (text) =>
+      String(text || '')
+        .toLowerCase()
+        .trim()
+        .replace(/[^\w\s-]/g, '')
+        .replace(/[\s_-]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+
+    const nextSlug = slugifyCat(nextName) || category?.slug || coreMatch?.slug || `cat-${Date.now()}`;
+    const escapedNextName = nextName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const duplicate = await Category.findOne({
+      ...(category ? { _id: { $ne: category._id } } : {}),
+      $or: [
+        { name: { $regex: new RegExp(`^${escapedNextName}$`, 'i') } },
+        { slug: nextSlug }
+      ]
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        error: `Another category named "${duplicate.name}" already exists.`
+      });
+    }
+
+    const normalizedSubSectors = Array.isArray(subSectors)
+      ? subSectors.map((s) => String(s).trim()).filter(Boolean)
+      : typeof subSectors === 'string'
+        ? subSectors.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+
+    const normalizedTopHubs = Array.isArray(topHubs)
+      ? topHubs.map((h) => String(h).trim()).filter(Boolean)
+      : typeof topHubs === 'string'
+        ? topHubs.split(',').map((h) => h.trim()).filter(Boolean)
+        : undefined;
+
+    if (category) {
+      category.name = nextName;
+      category.slug = coreMatch ? category.slug || coreMatch.slug : nextSlug;
+      if (description !== undefined) category.description = String(description).trim();
+      if (scope !== undefined) category.scope = String(scope).trim();
+      if (normalizedSubSectors !== undefined) category.subSectors = normalizedSubSectors;
+      if (normalizedTopHubs !== undefined) category.topHubs = normalizedTopHubs;
+      if (color !== undefined && String(color).trim()) category.color = String(color).trim();
+      if (icon !== undefined && String(icon).trim()) category.icon = String(icon).trim();
+      await category.save();
+    } else {
+      category = await Category.create({
+        name: nextName,
+        slug: coreMatch ? coreMatch.slug : nextSlug,
+        isCustom: !coreMatch,
+        description:
+          description !== undefined
+            ? String(description).trim()
+            : coreMatch?.scope || `Exhibitions and expos specialized in ${nextName}.`,
+        scope:
+          scope !== undefined
+            ? String(scope).trim()
+            : coreMatch?.scope || `Trade shows and exhibitions in ${nextName}.`,
+        subSectors:
+          normalizedSubSectors !== undefined
+            ? normalizedSubSectors
+            : coreMatch?.subSectors || ['General ' + nextName],
+        topHubs:
+          normalizedTopHubs !== undefined
+            ? normalizedTopHubs
+            : coreMatch?.topHubs || ['New Delhi', 'Mumbai', 'Bengaluru'],
+        icon: icon || coreMatch?.icon || 'Tag',
+        color: color || coreMatch?.color || '#f59e0b'
+      });
+    }
+
+    // Cascade category rename across all MongoDB events referencing previousName
+    let updatedEventsCount = 0;
+    if (previousName && previousName !== nextName) {
+      const escapedPrev = previousName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const prevRegex = new RegExp(`^${escapedPrev}$`, 'i');
+      const matchedEvents = await Event.find({
+        $or: [{ category: prevRegex }, { categories: prevRegex }]
+      }).select('_id category categories');
+
+      const bulkOps = matchedEvents.map((ev) => {
+        const nextCats = Array.from(
+          new Set(
+            (Array.isArray(ev.categories) ? ev.categories : [])
+              .map((c) => (prevRegex.test(String(c || '').trim()) ? nextName : c))
+              .filter(Boolean)
+          )
+        );
+        if (!nextCats.includes(nextName)) nextCats.unshift(nextName);
+        return {
+          updateOne: {
+            filter: { _id: ev._id },
+            update: {
+              $set: {
+                category: prevRegex.test(String(ev.category || '').trim()) ? nextName : ev.category || nextName,
+                categories: nextCats
+              }
+            }
+          }
+        };
+      });
+
+      if (bulkOps.length > 0) {
+        const bulkRes = await Event.bulkWrite(bulkOps, { ordered: false });
+        updatedEventsCount = bulkRes.modifiedCount || bulkOps.length;
+      }
+    }
+
+    categoriesCache = { data: null, timestamp: 0, ttl: 0 };
+
+    return res.status(200).json({
+      success: true,
+      message: `Category "${nextName}" updated successfully${updatedEventsCount > 0 ? ` (${updatedEventsCount} events updated)` : ''}.`,
+      updatedEventsCount,
+      data: category
+    });
+  } catch (err) {
+    console.error('Update category error:', err);
+    return res.status(500).json({ success: false, error: err.message });
   }
 });
 
