@@ -1,5 +1,41 @@
 import mongoose from 'mongoose';
 
+const reportMessageSchema = new mongoose.Schema(
+  {
+    senderRole: {
+      type: String,
+      enum: ['user', 'admin', 'system'],
+      required: true
+    },
+    senderId: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    senderName: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    senderEmail: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    text: {
+      type: String,
+      required: true,
+      trim: true,
+      maxlength: 2000
+    },
+    isResolutionNotice: {
+      type: Boolean,
+      default: false
+    }
+  },
+  { timestamps: true }
+);
+
 const eventReportSchema = new mongoose.Schema(
   {
     eventId: {
@@ -45,14 +81,42 @@ const eventReportSchema = new mongoose.Schema(
     userId: {
       type: String,
       default: '',
-      trim: true
+      trim: true,
+      index: true
     },
     userEmail: {
       type: String,
       default: '',
-      trim: true
+      lowercase: true,
+      trim: true,
+      index: true
     },
     userName: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    userPhone: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    userRole: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    userCompany: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    userDesignation: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    userCity: {
       type: String,
       default: '',
       trim: true
@@ -68,11 +132,44 @@ const eventReportSchema = new mongoose.Schema(
       default: '',
       trim: true,
       maxlength: 2000
+    },
+    resolutionMessage: {
+      type: String,
+      default: '',
+      trim: true,
+      maxlength: 2000
+    },
+    resolvedAt: {
+      type: Date,
+      default: null
+    },
+    resolvedByName: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    unreadByUser: {
+      type: Number,
+      default: 0
+    },
+    unreadByAdmin: {
+      type: Number,
+      default: 0
+    },
+    lastMessageAt: {
+      type: Date,
+      default: Date.now,
+      index: true
+    },
+    messages: {
+      type: [reportMessageSchema],
+      default: []
     }
   },
   { timestamps: true }
 );
 
 eventReportSchema.index({ createdAt: -1 });
+eventReportSchema.index({ lastMessageAt: -1 });
 
 export default mongoose.models.EventReport || mongoose.model('EventReport', eventReportSchema);

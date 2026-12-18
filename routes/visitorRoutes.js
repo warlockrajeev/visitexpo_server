@@ -255,11 +255,46 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
       designation,
       country,
       notes,
-      attendanceType
+      attendanceType,
+      ticketCount,
+      additionalAttendees
     } = req.body;
 
     if (!eventId || !name || !email || !phone) {
       return res.status(400).json({ success: false, error: 'Event ID, Name, Email, and Phone are required' });
+    }
+
+    const parsedTicketCount = Math.min(50, Math.max(1, parseInt(ticketCount, 10) || 1));
+    const expectedCompanions = Math.max(0, parsedTicketCount - 1);
+    const rawCompanions = Array.isArray(additionalAttendees) ? additionalAttendees : [];
+    const cleanedAdditionalAttendees = [];
+
+    if (expectedCompanions > 0) {
+      if (rawCompanions.length < expectedCompanions) {
+        return res.status(400).json({
+          success: false,
+          error: `Please provide name and phone number for all ${expectedCompanions} additional ${expectedCompanions === 1 ? 'person' : 'people'}.`
+        });
+      }
+      for (let i = 0; i < expectedCompanions; i++) {
+        const guest = rawCompanions[i] || {};
+        const guestName = String(guest.name || '').trim();
+        const guestPhone = String(guest.phone || '').trim();
+        const digitCount = guestPhone.replace(/\D/g, '').length;
+        if (!guestName || guestName.length < 2) {
+          return res.status(400).json({
+            success: false,
+            error: `Please enter a valid full name for Guest ${i + 2}.`
+          });
+        }
+        if (!guestPhone || digitCount < 7 || digitCount > 15) {
+          return res.status(400).json({
+            success: false,
+            error: `Please enter a valid mobile number (7–15 digits) for ${guestName || `Guest ${i + 2}`}.`
+          });
+        }
+        cleanedAdditionalAttendees.push({ name: guestName, phone: guestPhone });
+      }
     }
 
     // 1. Verify event exists and is open (supports MongoDB ObjectId, slug, wpPostId, or title)
@@ -408,6 +443,8 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
         existing.designation = designation || existing.designation;
         existing.country = country || existing.country || 'India';
         existing.notes = notes || existing.notes;
+        existing.ticketCount = parsedTicketCount;
+        existing.additionalAttendees = cleanedAdditionalAttendees;
         existing.attendanceType = attendanceType || existing.attendanceType || 'in_person';
         existing.registrationStatus = 'pending';
         existing.qrCode = '';
@@ -426,6 +463,8 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
             company: existing.company,
             designation: existing.designation,
             country: existing.country,
+            ticketCount: existing.ticketCount || 1,
+            additionalAttendees: existing.additionalAttendees || [],
             qrCode: '',
             registrationStatus: existing.registrationStatus,
             isExpired: false,
@@ -459,6 +498,8 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
             company: existing.company,
             designation: existing.designation,
             country: existing.country,
+            ticketCount: existing.ticketCount || 1,
+            additionalAttendees: existing.additionalAttendees || [],
             qrCode: '',
             registrationStatus: existing.registrationStatus,
             isExpired: false,
@@ -490,6 +531,8 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
           company: existing.company,
           designation: existing.designation,
           country: existing.country,
+          ticketCount: existing.ticketCount || 1,
+          additionalAttendees: existing.additionalAttendees || [],
           qrCode: existing.qrCode,
           registrationStatus: existing.registrationStatus,
           isExpired,
@@ -545,6 +588,8 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
       registrationStatus: initialRegistrationStatus,
       event: resolvedEventId,
       notes,
+      ticketCount: parsedTicketCount,
+      additionalAttendees: cleanedAdditionalAttendees,
       attendanceType: attendanceType || 'in_person'
     });
 
@@ -605,6 +650,11 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
       WordPressDirectorySyncService.notifyFrontendCacheRefresh();
     } catch (_) {}
 
+    const companionSummaryText =
+      cleanedAdditionalAttendees.length > 0
+        ? ` | ${parsedTicketCount} Tickets (Guests: ${cleanedAdditionalAttendees.map((g) => `${g.name} [${g.phone}]`).join(', ')})`
+        : '';
+
     // 4. Automatically create a Lead in Lead CRM
     await Lead.create({
       name,
@@ -617,7 +667,7 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
       source: 'website',
       status: 'new',
       event: resolvedEventId,
-      notes: notes || `Registered online (${attendanceType || 'in_person'}) — ${enforceFreePlanLimit ? 'Confirmed' : 'Pass requested for admin approval'}.`,
+      notes: (notes || `Registered online (${attendanceType || 'in_person'}) — ${enforceFreePlanLimit ? 'Confirmed' : 'Pass requested for admin approval'}.`) + companionSummaryText,
       activityTimeline: [
         {
           type: 'note',
@@ -666,7 +716,9 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
           email: visitor.email,
           company: visitor.company,
           designation: visitor.designation,
-          attendanceType: visitor.attendanceType
+          attendanceType: visitor.attendanceType,
+          ticketCount: visitor.ticketCount || 1,
+          additionalAttendees: visitor.additionalAttendees || []
         }
       },
       source: 'server_hook'
@@ -687,6 +739,8 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
         company: visitor.company,
         designation: visitor.designation,
         country: visitor.country,
+        ticketCount: visitor.ticketCount || 1,
+        additionalAttendees: visitor.additionalAttendees || [],
         qrCode: visitor.qrCode,
         registrationStatus: visitor.registrationStatus,
         isExpired: false,
@@ -866,6 +920,7 @@ router.get('/stats', protect, authorize('super_admin', 'organizer', 'event_manag
           $group: {
             _id: '$event',
             totalRequests: { $sum: 1 },
+            totalTickets: { $sum: { $ifNull: ['$ticketCount', 1] } },
             allRecordsCount: { $sum: 1 },
             pendingCount: {
               $sum: {
@@ -901,6 +956,8 @@ router.get('/stats', protect, authorize('super_admin', 'organizer', 'event_manag
                 registrationStatus: '$registrationStatus',
                 checkInStatus: '$checkInStatus',
                 checkInTime: '$checkInTime',
+                ticketCount: { $ifNull: ['$ticketCount', 1] },
+                additionalAttendees: { $ifNull: ['$additionalAttendees', []] },
                 qrCode: '$qrCode',
                 createdAt: '$createdAt'
               }

@@ -411,6 +411,18 @@ class EventService {
       throw err;
     }
 
+    const isClaimedEvent = Boolean(
+      event.isClaimed ||
+      event.claimedBy ||
+      event.claimedAt ||
+      (Array.isArray(event.claimRequests) && event.claimRequests.some((r) => r?.status === 'approved'))
+    );
+    if (isClaimedEvent) {
+      const err = new Error('Claimed events cannot be deleted by organizers.');
+      err.statusCode = 403;
+      throw err;
+    }
+
     await EventRepository.delete(eventId);
     return true;
   }

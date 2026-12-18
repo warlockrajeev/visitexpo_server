@@ -94,6 +94,26 @@ const VisitorSchema = new mongoose.Schema(
       }
     ],
     notes: String,
+    ticketCount: {
+      type: Number,
+      default: 1,
+      min: 1,
+      max: 50
+    },
+    additionalAttendees: [
+      {
+        name: {
+          type: String,
+          required: true,
+          trim: true
+        },
+        phone: {
+          type: String,
+          required: true,
+          trim: true
+        }
+      }
+    ],
     calendarSynced: {
       type: Boolean,
       default: false

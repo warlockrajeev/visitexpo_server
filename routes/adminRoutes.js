@@ -4037,13 +4037,109 @@ router.put('/claims/:id/status', async (req, res, next) => {
 // ORGANIZER EVENTS MANAGEMENT & WORDPRESS TWO-WAY SYNC
 // ========================================================
 
-// @desc    Get all events created by organizers with filtering & stats
+// Short-lived cache for admin event filter facets (categories, years, venues, cities, countries)
+let adminEventFacetsCache = { data: null, timestamp: 0, ttl: 2 * 60 * 1000 };
+
+// @desc    Get all distinct filter facets (all categories, years, venues, cities, countries) for Events Management
+// @route   GET /api/admin/events/facets
+router.get('/events/facets', async (req, res, next) => {
+  try {
+    const force = req.query.refresh === 'true';
+    const now = Date.now();
+    if (!force && adminEventFacetsCache.data && now - adminEventFacetsCache.timestamp < adminEventFacetsCache.ttl) {
+      return res.status(200).json({ success: true, data: adminEventFacetsCache.data });
+    }
+
+    const [
+      eventCatsArr,
+      eventCatSingle,
+      dbCategories,
+      rawVenues,
+      rawCities,
+      rawCountries,
+      yearAgg
+    ] = await Promise.all([
+      Event.distinct('categories'),
+      Event.distinct('category'),
+      Category.find().select('name').lean(),
+      Event.distinct('venue'),
+      Event.distinct('city'),
+      Event.distinct('country'),
+      Event.aggregate([
+        { $match: { startDate: { $type: 'date' } } },
+        { $project: { year: { $year: '$startDate' } } },
+        { $group: { _id: '$year', count: { $sum: 1 } } },
+        { $sort: { _id: -1 } }
+      ])
+    ]);
+
+    // Merge all categories (DB events + Category collection + WP taxonomy tree + core presets)
+    const catMap = new Map();
+    const addCat = (val) => {
+      const clean = String(val || '').trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!catMap.has(key)) catMap.set(key, clean);
+    };
+
+    CATEGORIES_META.forEach((c) => addCat(c.name));
+    Object.entries(WP_CATEGORY_TREE || {}).forEach(([parent, children]) => {
+      addCat(parent);
+      if (Array.isArray(children)) children.forEach(addCat);
+    });
+    (dbCategories || []).forEach((c) => addCat(c?.name));
+    (eventCatsArr || []).forEach(addCat);
+    (eventCatSingle || []).forEach(addCat);
+
+    const categories = Array.from(catMap.values()).sort((a, b) => a.localeCompare(b));
+
+    const cleanUniqueList = (arr) => {
+      const m = new Map();
+      (arr || []).forEach((v) => {
+        const s = String(v || '').trim();
+        if (!s || s.length < 2) return;
+        const k = s.toLowerCase();
+        if (!m.has(k)) m.set(k, s);
+      });
+      return Array.from(m.values()).sort((a, b) => a.localeCompare(b));
+    };
+
+    const venues = cleanUniqueList(rawVenues);
+    const cities = cleanUniqueList(rawCities);
+    const countries = cleanUniqueList(rawCountries);
+    const years = (yearAgg || [])
+      .map((y) => ({ year: Number(y._id), count: Number(y.count || 0) }))
+      .filter((y) => Number.isFinite(y.year) && y.year >= 2000 && y.year <= 2100);
+
+    const data = { categories, years, venues, cities, countries };
+    adminEventFacetsCache = { data, timestamp: now, ttl: 2 * 60 * 1000 };
+
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Get all events created by organizers with filtering, sorting & stats
 // @route   GET /api/admin/events
 router.get('/events', async (req, res, next) => {
   try {
-    const { status, category, search, page = 1, limit = 50 } = req.query;
-    const pageNum = parseInt(page, 10) || 1;
-    const limitNum = parseInt(limit, 10) || 50;
+    const {
+      status,
+      category,
+      search,
+      year,
+      month,
+      venue,
+      city,
+      country,
+      wpSync,
+      sort = 'updated_desc',
+      page = 1,
+      limit = 50
+    } = req.query;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
 
     const conditions = [];
@@ -4053,28 +4149,95 @@ router.get('/events', async (req, res, next) => {
       conditions.push({ status });
     }
 
-    // Category filter (supports exact match or keyword overlap between admin labels and stored categories)
+    // Category filter (supports exact match & case-insensitive match across category & categories[])
     if (category && category !== 'all') {
-      const catClean = category.trim();
-      const catTerms = catClean
-        .split(/[\s,&/]+/)
-        .map(w => w.trim())
-        .filter(w => w.length >= 3 && !['and', 'the', 'for', 'esg'].includes(w.toLowerCase()));
-      const escapedTerms = catTerms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-      const catRegex = escapedTerms.length > 0
-        ? new RegExp(escapedTerms.join('|'), 'i')
-        : new RegExp(catClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const catClean = String(category).trim();
+      const escapedExact = catClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const exactRegex = new RegExp(`^${escapedExact}$`, 'i');
+      const partialRegex = new RegExp(escapedExact, 'i');
       conditions.push({
         $or: [
-          { categories: catClean },
-          { category: catClean },
-          { categories: catRegex },
-          { category: catRegex }
+          { categories: exactRegex },
+          { category: exactRegex },
+          { categories: partialRegex },
+          { category: partialRegex }
         ]
       });
     }
 
-    // Search query across title, venue, city, orgName, slug, wpPostId
+    // Year / Timeline filter
+    if (year && year !== 'all') {
+      const yearStr = String(year).trim().toLowerCase();
+      const todayStart = new Date();
+      todayStart.setHours(0, 0, 0, 0);
+
+      if (yearStr === 'tba') {
+        conditions.push({
+          $or: [{ startDate: null }, { startDate: { $exists: false } }]
+        });
+      } else if (yearStr === 'upcoming') {
+        conditions.push({
+          $or: [
+            { endDate: { $gte: todayStart } },
+            { startDate: { $gte: todayStart } }
+          ]
+        });
+      } else if (yearStr === 'past') {
+        conditions.push({
+          startDate: { $lt: todayStart },
+          $or: [{ endDate: { $lt: todayStart } }, { endDate: null }, { endDate: { $exists: false } }]
+        });
+      } else {
+        const yNum = parseInt(yearStr, 10);
+        if (Number.isFinite(yNum) && yNum >= 2000 && yNum <= 2100) {
+          const mNum = parseInt(String(month || ''), 10);
+          if (Number.isFinite(mNum) && mNum >= 1 && mNum <= 12) {
+            const rangeStart = new Date(Date.UTC(yNum, mNum - 1, 1, 0, 0, 0));
+            const rangeEnd = new Date(Date.UTC(yNum, mNum, 1, 0, 0, 0));
+            conditions.push({ startDate: { $gte: rangeStart, $lt: rangeEnd } });
+          } else {
+            const rangeStart = new Date(Date.UTC(yNum, 0, 1, 0, 0, 0));
+            const rangeEnd = new Date(Date.UTC(yNum + 1, 0, 1, 0, 0, 0));
+            conditions.push({ startDate: { $gte: rangeStart, $lt: rangeEnd } });
+          }
+        }
+      }
+    } else if (month && month !== 'all') {
+      const mNum = parseInt(String(month), 10);
+      if (Number.isFinite(mNum) && mNum >= 1 && mNum <= 12) {
+        conditions.push({
+          startDate: { $type: 'date' },
+          $expr: { $eq: [{ $month: '$startDate' }, mNum] }
+        });
+      }
+    }
+
+    // Venue filter
+    if (venue && venue !== 'all') {
+      const escapedVenue = String(venue).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({ venue: new RegExp(escapedVenue, 'i') });
+    }
+
+    // City filter
+    if (city && city !== 'all') {
+      const escapedCity = String(city).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({ city: new RegExp(escapedCity, 'i') });
+    }
+
+    // Country filter
+    if (country && country !== 'all') {
+      const escapedCountry = String(country).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      conditions.push({ country: new RegExp(escapedCountry, 'i') });
+    }
+
+    // WordPress Sync status filter
+    if (wpSync === 'synced') {
+      conditions.push({ wpPostId: { $exists: true, $nin: [null, ''] } });
+    } else if (wpSync === 'unsynced') {
+      conditions.push({ $or: [{ wpPostId: { $exists: false } }, { wpPostId: null }, { wpPostId: '' }] });
+    }
+
+    // Search query across title, venue, city, country, orgName, slug, wpPostId, categories
     if (search && search.trim()) {
       const searchClean = search.trim();
       const searchRegex = new RegExp(searchClean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
@@ -4083,9 +4246,12 @@ router.get('/events', async (req, res, next) => {
           { title: searchRegex },
           { venue: searchRegex },
           { city: searchRegex },
+          { country: searchRegex },
           { orgName: searchRegex },
           { slug: searchRegex },
-          { wpPostId: searchRegex }
+          { wpPostId: searchRegex },
+          { category: searchRegex },
+          { categories: searchRegex }
         ]
       });
     }
@@ -4107,11 +4273,24 @@ router.get('/events', async (req, res, next) => {
 
     const query = conditions.length > 0 ? { $and: conditions } : {};
 
+    // Dynamic sort mapping
+    const sortMap = {
+      updated_desc: { updatedAt: -1 },
+      created_desc: { createdAt: -1 },
+      date_asc: { startDate: 1, title: 1 },
+      date_desc: { startDate: -1, title: 1 },
+      title_asc: { title: 1 },
+      title_desc: { title: -1 },
+      city_asc: { city: 1, title: 1 },
+      venue_asc: { venue: 1, title: 1 }
+    };
+    const sortSpec = sortMap[String(sort || 'updated_desc')] || { updatedAt: -1 };
+
     const [events, totalEvents, publishedCount, draftCount, cancelledCount, wpSyncedCount, filteredTotal] = await Promise.all([
       Event.find(query)
         .select('title slug venue city country startDate endDate timings banner orgName orgLogo orgEmail orgWebsite category categories organizer isClaimed wpPostId wpUrl status isFreeEvent ticketingMode freePassQuota freePassUntil paidTicketPrice currency updatedAt createdAt')
         .populate('organizer', 'name logo website email contact')
-        .sort({ updatedAt: -1 })
+        .sort(sortSpec)
         .skip(skip)
         .limit(limitNum)
         .lean(),
@@ -4173,6 +4352,95 @@ router.get('/events/:id', async (req, res, next) => {
     // Fallback banner image if missing
     event.banner = event.banner || getWpImage(event.slug, event._id, event.wpPostId, event.title) || null;
     event.showOrganizerDetails = Boolean(event.showOrganizerDetails);
+
+    // Fetch live Interested, Followers, Booth Requests & Visitor Pass counts + recent records
+    const cleanSlug = String(event.slug || '').toLowerCase().trim();
+    const eventIdStr = String(event._id);
+    const engMatchOr = [{ eventId: eventIdStr }];
+    if (cleanSlug) engMatchOr.push({ eventSlug: cleanSlug });
+
+    const boothMatchOr = [{ event: event._id }];
+    if (cleanSlug) boothMatchOr.push({ eventSlug: cleanSlug });
+
+    const [
+      interestedCount,
+      followersCount,
+      liveEngagements,
+      boothRequestsCount,
+      liveBoothRequests,
+      visitorDocsCount,
+      visitorPassBoothReqCount
+    ] = await Promise.all([
+      EventEngagement.countDocuments({
+        $and: [
+          { $or: engMatchOr },
+          { status: 'active' },
+          { $or: [{ isInterested: true }, { type: { $in: ['interested', 'both'] } }] }
+        ]
+      }).catch(() => 0),
+      EventEngagement.countDocuments({
+        $and: [
+          { $or: engMatchOr },
+          { status: 'active' },
+          { $or: [{ isFollowed: true }, { type: { $in: ['follower', 'both'] } }] }
+        ]
+      }).catch(() => 0),
+      EventEngagement.find({
+        $and: [
+          { $or: engMatchOr },
+          { status: 'active' },
+          { $or: [{ isInterested: true }, { isFollowed: true }, { type: { $in: ['interested', 'follower', 'both'] } }] }
+        ]
+      })
+        .select('userName userEmail userPhone userCompany userDesignation userRole type isInterested isFollowed isDummy createdAt')
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .lean()
+        .catch(() => []),
+      BoothRequest.countDocuments({
+        $or: boothMatchOr,
+        requestCategory: { $ne: 'visitor_pass' },
+        isArchived: { $ne: true }
+      }).catch(() => 0),
+      BoothRequest.find({
+        $or: boothMatchOr,
+        requestCategory: { $ne: 'visitor_pass' },
+        isArchived: { $ne: true }
+      })
+        .select('name email phone company designation stallType stallSize inquiryType message status createdAt')
+        .sort({ createdAt: -1 })
+        .limit(50)
+        .lean()
+        .catch(() => []),
+      Visitor.countDocuments({
+        event: event._id,
+        registrationStatus: { $ne: 'cancelled' }
+      }).catch(() => 0),
+      BoothRequest.countDocuments({
+        $or: boothMatchOr,
+        requestCategory: 'visitor_pass',
+        isArchived: { $ne: true }
+      }).catch(() => 0)
+    ]);
+
+    const visitorPassRequestsCount = Math.max(
+      visitorDocsCount || 0,
+      visitorPassBoothReqCount || 0,
+      Number(event.freePassClaimedCount || 0)
+    );
+
+    event.liveStats = {
+      interestedCount: interestedCount || 0,
+      followersCount: followersCount || 0,
+      totalEngagedCount: liveEngagements.length,
+      boothRequestsCount: boothRequestsCount || 0,
+      visitorPassRequestsCount
+    };
+    event.liveEngagements = liveEngagements.map((e) => ({
+      ...e,
+      isDummy: Boolean(e.isDummy) || String(e.userEmail || '').toLowerCase().endsWith('@dummy.visitexpo.internal')
+    }));
+    event.liveBoothRequests = liveBoothRequests;
 
     res.status(200).json({
       success: true,

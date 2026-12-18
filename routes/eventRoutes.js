@@ -1599,6 +1599,21 @@ router.delete('/:id', protect, authorize('super_admin', 'organizer', 'event_mana
         return res.status(403).json({ success: false, error: 'Unauthorized to delete this event' });
       }
 
+      const isAdminCaller = ['super_admin', 'admin'].includes(String(req.user.role || '').toLowerCase());
+      const isClaimedEvent = Boolean(
+        event.isClaimed ||
+        event.claimedBy ||
+        event.claimedAt ||
+        (Array.isArray(event.claimRequests) && event.claimRequests.some((r) => r?.status === 'approved'))
+      );
+
+      if (isClaimedEvent && !isAdminCaller) {
+        return res.status(403).json({
+          success: false,
+          error: 'Claimed events cannot be deleted by organizers. Please contact VisitExpo Admin for assistance.'
+        });
+      }
+
       const eventIdentifiers = [String(event._id), event.wpPostId].filter(Boolean);
       const eventSlugs = [event.slug].filter(Boolean);
 
