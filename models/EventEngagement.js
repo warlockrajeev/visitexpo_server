@@ -152,6 +152,11 @@ const EventEngagementSchema = new mongoose.Schema(
     isVerifiedUser: {
       type: Boolean,
       default: true
+    },
+    isDummy: {
+      type: Boolean,
+      default: false,
+      index: true
     }
   },
   {

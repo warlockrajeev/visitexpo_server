@@ -97,6 +97,11 @@ const LeadSchema = new mongoose.Schema(
       ref: 'Event',
       required: true,
       index: true
+    },
+    isDummy: {
+      type: Boolean,
+      default: false,
+      index: true
     }
   },
   {

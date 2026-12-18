@@ -2864,6 +2864,372 @@ router.get('/rapid-users', async (req, res, next) => {
   }
 });
 
+// ============================================================================
+// RAPID DUMMY FOLLOWERS & INTERESTED USERS GENERATOR
+// ============================================================================
+
+const DUMMY_ATTENDEE_FIRST_NAMES = [
+  ...RANDOM_FIRST_NAMES,
+  'Raghav', 'Siddharth', 'Pranav', 'Nikhil', 'Gaurav', 'Harsh', 'Vivek', 'Tarun', 'Abhishek', 'Kunal',
+  'Shreya', 'Riya', 'Priya', 'Aditi', 'Nisha', 'Divya', 'Shruti', 'Pallavi', 'Megha', 'Sakshi',
+  'Akash', 'Varun', 'Mohit', 'Yash', 'Dev', 'Mayank', 'Prashant', 'Rajesh', 'Suresh', 'Mahesh'
+];
+
+const DUMMY_ATTENDEE_LAST_NAMES = [
+  ...RANDOM_LAST_NAMES,
+  'Sinha', 'Tiwari', 'Dubey', 'Shukla', 'Rastogi', 'Srivastava', 'Chauhan', 'Thakur', 'Nambiar', 'Shetty',
+  'Mittal', 'Garg', 'Bansal', 'Goel', 'Khanna', 'Sethi', 'Arora', 'Soni', 'Khandelwal', 'Trivedi'
+];
+
+// @desc    Generate dummy followers & interested users for an event
+// @route   POST /api/admin/rapid-engagements
+router.post('/rapid-engagements', async (req, res, next) => {
+  try {
+    const {
+      eventId,
+      eventSlug,
+      engagementType = 'interested', // 'interested' | 'follower' | 'both'
+      count = 5,
+      customNames = ''
+    } = req.body || {};
+
+    if (!eventId && !eventSlug) {
+      return res.status(400).json({ success: false, error: 'Please select a target event.' });
+    }
+
+    const normalizedType = ['interested', 'follower', 'both'].includes(String(engagementType).toLowerCase())
+      ? String(engagementType).toLowerCase()
+      : 'interested';
+
+    // Resolve target event in MongoDB
+    let targetEvent = null;
+    if (eventId && mongoose.isValidObjectId(eventId)) {
+      targetEvent = await Event.findById(eventId).populate('organizer', 'name').lean();
+    }
+    if (!targetEvent && eventSlug) {
+      const cleanSlug = String(eventSlug).toLowerCase().trim();
+      targetEvent = await Event.findOne({
+        $or: [
+          { slug: cleanSlug },
+          { wpPostId: cleanSlug },
+          ...(mongoose.isValidObjectId(cleanSlug) ? [{ _id: cleanSlug }] : [])
+        ]
+      })
+        .populate('organizer', 'name')
+        .lean();
+    }
+    if (!targetEvent && eventId) {
+      const rawId = String(eventId).trim();
+      targetEvent = await Event.findOne({
+        $or: [{ slug: rawId.toLowerCase() }, { wpPostId: rawId }]
+      })
+        .populate('organizer', 'name')
+        .lean();
+    }
+
+    if (!targetEvent) {
+      return res.status(404).json({ success: false, error: 'Target event not found in database.' });
+    }
+
+    const cleanSlug = String(targetEvent.slug || targetEvent._id).toLowerCase().trim();
+    const resolvedDates = targetEvent.startDate
+      ? `${new Date(targetEvent.startDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}${
+          targetEvent.endDate
+            ? ` – ${new Date(targetEvent.endDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`
+            : ''
+        }`
+      : 'Upcoming 2026';
+    const resolvedCategory =
+      (Array.isArray(targetEvent.categories) && targetEvent.categories[0]) ||
+      targetEvent.category ||
+      'Trade Show';
+    const resolvedOrgId = targetEvent.organizer?._id
+      ? String(targetEvent.organizer._id)
+      : targetEvent.organizer
+      ? String(targetEvent.organizer)
+      : '';
+    const resolvedOrgName =
+      targetEvent.organizer?.name ||
+      targetEvent.orgName ||
+      targetEvent.organizerName ||
+      '';
+
+    // Parse optional custom names (newline or comma separated)
+    const parsedCustomNames = Array.isArray(customNames)
+      ? customNames.map((n) => String(n || '').trim()).filter(Boolean)
+      : String(customNames || '')
+          .split(/[\r\n,]+/)
+          .map((n) => n.trim())
+          .filter(Boolean);
+
+    const numToCreate =
+      parsedCustomNames.length > 0
+        ? Math.min(parsedCustomNames.length, 100)
+        : Math.min(Math.max(parseInt(count, 10) || 1, 1), 100);
+
+    const isInterested = normalizedType === 'interested' || normalizedType === 'both';
+    const isFollowed = normalizedType === 'follower' || normalizedType === 'both';
+
+    const usedNames = new Set();
+    const engagementDocs = [];
+    const leadDocs = [];
+    const nowMs = Date.now();
+
+    for (let i = 0; i < numToCreate; i++) {
+      let fullName = parsedCustomNames[i] || '';
+      if (!fullName) {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const fn = DUMMY_ATTENDEE_FIRST_NAMES[Math.floor(Math.random() * DUMMY_ATTENDEE_FIRST_NAMES.length)];
+          const ln = DUMMY_ATTENDEE_LAST_NAMES[Math.floor(Math.random() * DUMMY_ATTENDEE_LAST_NAMES.length)];
+          const candidate = `${fn} ${ln}`;
+          if (!usedNames.has(candidate.toLowerCase())) {
+            fullName = candidate;
+            break;
+          }
+        }
+        if (!fullName) {
+          const fn = DUMMY_ATTENDEE_FIRST_NAMES[Math.floor(Math.random() * DUMMY_ATTENDEE_FIRST_NAMES.length)];
+          const ln = DUMMY_ATTENDEE_LAST_NAMES[Math.floor(Math.random() * DUMMY_ATTENDEE_LAST_NAMES.length)];
+          fullName = `${fn} ${ln}`;
+        }
+      }
+      usedNames.add(fullName.toLowerCase());
+
+      const uniqueToken = `${nowMs.toString(36)}_${i}_${Math.floor(1000 + Math.random() * 9000)}`;
+      const cleanNameSlug = fullName.toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.+|\.+$/g, '') || 'member';
+      const internalDummyEmail = `dummy.${cleanNameSlug}.${uniqueToken}@dummy.visitexpo.internal`;
+      const city = RANDOM_CITIES[Math.floor(Math.random() * RANDOM_CITIES.length)];
+
+      engagementDocs.push({
+        user: null,
+        userId: `dummy_${uniqueToken}`,
+        userName: fullName,
+        userEmail: internalDummyEmail,
+        userPhone: '',
+        userAvatar: '',
+        userCompany: '',
+        userDesignation: '',
+        userCity: city,
+        userCountry: targetEvent.country || 'India',
+        userRole: 'visitor',
+        eventSlug: cleanSlug,
+        eventId: String(targetEvent._id),
+        eventTitle: targetEvent.title,
+        eventCity: targetEvent.city || '',
+        eventCountry: targetEvent.country || 'India',
+        eventVenue: targetEvent.venue || '',
+        eventDates: resolvedDates,
+        eventCategory: resolvedCategory,
+        eventImage: targetEvent.banner || '',
+        organizerId: resolvedOrgId,
+        organizerName: resolvedOrgName,
+        type: normalizedType,
+        isBookmarked: false,
+        isInterested,
+        isFollowed,
+        status: 'active',
+        passType: 'Standard Trade Visitor',
+        objective: 'Event discovery and networking.',
+        isVerifiedUser: false,
+        isDummy: true
+      });
+
+      leadDocs.push({
+        name: fullName,
+        email: internalDummyEmail,
+        phone: '',
+        company: '',
+        designation: '',
+        country: '',
+        leadScore: isInterested ? 70 : 55,
+        source: isInterested ? 'interested' : 'follower',
+        status: 'new',
+        event: targetEvent._id,
+        notes: '',
+        isDummy: true,
+        activityTimeline: []
+      });
+    }
+
+    const createdEngagements = await EventEngagement.insertMany(engagementDocs, { ordered: false });
+    await Lead.insertMany(leadDocs, { ordered: false }).catch((leadErr) => {
+      console.warn('[RapidEngagements] Partial lead insert note:', leadErr.message);
+    });
+
+    // Recompute live counts and refresh WordPress directory cache
+    const [interestedCount, followersCount] = await Promise.all([
+      EventEngagement.countDocuments({
+        eventSlug: cleanSlug,
+        status: 'active',
+        $or: [{ isInterested: true }, { type: { $in: ['interested', 'both'] } }]
+      }),
+      EventEngagement.countDocuments({
+        eventSlug: cleanSlug,
+        status: 'active',
+        $or: [{ isFollowed: true }, { type: { $in: ['follower', 'both'] } }]
+      })
+    ]);
+
+    try {
+      WordPressDirectorySyncService.updateEventInterestedCount(cleanSlug, 0, interestedCount);
+      WordPressDirectorySyncService.updateEventInterestedCount(String(targetEvent._id), 0, interestedCount);
+      WordPressDirectorySyncService.clearCache();
+    } catch (_) {}
+
+    res.status(201).json({
+      success: true,
+      message: `Added ${createdEngagements.length} dummy ${
+        normalizedType === 'both'
+          ? 'followers & interested users'
+          : normalizedType === 'follower'
+          ? 'followers'
+          : 'interested users'
+      } to "${targetEvent.title}".`,
+      createdCount: createdEngagements.length,
+      engagements: createdEngagements,
+      event: {
+        _id: targetEvent._id,
+        title: targetEvent.title,
+        slug: cleanSlug,
+        city: targetEvent.city || ''
+      },
+      counts: {
+        interested: interestedCount,
+        followers: followersCount
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    List all dummy followers & interested engagements for Admin Rapid Creation console
+// @route   GET /api/admin/rapid-engagements
+router.get('/rapid-engagements', async (req, res, next) => {
+  try {
+    const { type = 'all', eventSlug = '', search = '', page = 1, limit = 20 } = req.query;
+    const query = { isDummy: true };
+
+    if (eventSlug && eventSlug !== 'all') {
+      query.eventSlug = String(eventSlug).toLowerCase().trim();
+    }
+    if (type === 'interested') {
+      query.$or = [{ isInterested: true }, { type: { $in: ['interested', 'both'] } }];
+    } else if (type === 'follower') {
+      query.$or = [{ isFollowed: true }, { type: { $in: ['follower', 'both'] } }];
+    } else if (type === 'both') {
+      query.type = 'both';
+    }
+    if (search && String(search).trim()) {
+      const regex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const searchOr = [{ userName: regex }, { eventTitle: regex }, { eventSlug: regex }, { eventCity: regex }];
+      if (query.$or) {
+        query.$and = [{ $or: query.$or }, { $or: searchOr }];
+        delete query.$or;
+      } else {
+        query.$or = searchOr;
+      }
+    }
+
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+    const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (parsedPage - 1) * parsedLimit;
+
+    const [engagements, total, totalDummy, dummyInterested, dummyFollowers, distinctSlugs] = await Promise.all([
+      EventEngagement.find(query).sort({ createdAt: -1 }).skip(skip).limit(parsedLimit).lean(),
+      EventEngagement.countDocuments(query),
+      EventEngagement.countDocuments({ isDummy: true, status: 'active' }),
+      EventEngagement.countDocuments({
+        isDummy: true,
+        status: 'active',
+        $or: [{ isInterested: true }, { type: { $in: ['interested', 'both'] } }]
+      }),
+      EventEngagement.countDocuments({
+        isDummy: true,
+        status: 'active',
+        $or: [{ isFollowed: true }, { type: { $in: ['follower', 'both'] } }]
+      }),
+      EventEngagement.distinct('eventSlug', { isDummy: true, status: 'active' })
+    ]);
+
+    res.status(200).json({
+      success: true,
+      engagements,
+      total,
+      page: parsedPage,
+      pages: Math.max(1, Math.ceil(total / parsedLimit)),
+      counts: {
+        totalDummy,
+        dummyInterested,
+        dummyFollowers,
+        affectedEvents: distinctSlugs.length
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Bulk delete dummy followers/interested engagements (for a specific event or all)
+// @route   DELETE /api/admin/rapid-engagements/bulk
+router.delete('/rapid-engagements/bulk', async (req, res, next) => {
+  try {
+    const eventSlug = String(req.query.eventSlug || req.body?.eventSlug || '').toLowerCase().trim();
+    const engFilter = { isDummy: true, ...(eventSlug && eventSlug !== 'all' ? { eventSlug } : {}) };
+
+    const matchingEngs = await EventEngagement.find(engFilter).select('userEmail eventId eventSlug').lean();
+    const emails = matchingEngs.map((e) => e.userEmail).filter(Boolean);
+
+    const engRes = await EventEngagement.deleteMany(engFilter);
+    if (emails.length > 0) {
+      await Lead.deleteMany({ isDummy: true, email: { $in: emails } });
+    }
+
+    try {
+      WordPressDirectorySyncService.clearCache();
+    } catch (_) {}
+
+    res.status(200).json({
+      success: true,
+      deletedCount: engRes.deletedCount || 0,
+      message: `Removed ${engRes.deletedCount || 0} dummy engagement${(engRes.deletedCount || 0) === 1 ? '' : 's'}.`
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Delete a single dummy follower/interested engagement (and its matching dummy lead)
+// @route   DELETE /api/admin/rapid-engagements/:id
+router.delete('/rapid-engagements/:id', async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({ success: false, error: 'Invalid engagement ID.' });
+    }
+
+    const eng = await EventEngagement.findByIdAndDelete(id).lean();
+    if (!eng) {
+      return res.status(404).json({ success: false, error: 'Dummy engagement not found.' });
+    }
+
+    if (eng.userEmail) {
+      await Lead.deleteMany({ isDummy: true, email: eng.userEmail });
+    }
+
+    try {
+      WordPressDirectorySyncService.clearCache();
+    } catch (_) {}
+
+    res.status(200).json({
+      success: true,
+      message: `Removed dummy engagement for "${eng.userName}".`
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // @desc    Generate impersonation exchange token to log in as user directly on client dashboard
 // @route   POST /api/admin/impersonate
 router.post('/impersonate', async (req, res, next) => {

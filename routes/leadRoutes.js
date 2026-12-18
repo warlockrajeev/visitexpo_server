@@ -511,16 +511,37 @@ router.get('/', async (req, res, next) => {
     const pgLimit = parseInt(limit, 10) || 20;
     const skip = (pgNum - 1) * pgLimit;
 
-    const [docs, total] = await Promise.all([
+    const [rawDocs, total] = await Promise.all([
       Lead.find(query)
         .populate('event', 'title slug city dates venue')
         .populate('assignedSales', 'name email')
         .populate('activityTimeline.performedBy', 'name')
         .sort({ leadScore: -1, createdAt: -1 })
         .skip(skip)
-        .limit(pgLimit),
+        .limit(pgLimit)
+        .lean(),
       Lead.countDocuments(query)
     ]);
+
+    const isAdminCaller = req.user?.role === 'super_admin';
+    const docs = rawDocs.map((doc) => {
+      const isDummyRecord =
+        Boolean(doc.isDummy) ||
+        String(doc.email || '').toLowerCase().endsWith('@dummy.visitexpo.internal');
+      if (!isDummyRecord) return doc;
+      if (isAdminCaller) return { ...doc, isDummy: true };
+      // For organisers / non-admin callers, hide all dummy contact details (email, phone, company, etc.) and show only the name
+      return {
+        ...doc,
+        isDummy: true,
+        email: '',
+        phone: '',
+        company: '',
+        designation: '',
+        country: '',
+        notes: ''
+      };
+    });
 
     res.status(200).json({
       success: true,

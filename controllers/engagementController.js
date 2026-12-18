@@ -583,17 +583,20 @@ export const getEventEngagements = async (req, res) => {
         dbUser?.company || dbUser?.organization?.name || a.userCompany || ''
       ).trim();
 
+      const isDummy = Boolean(a.isDummy) || eml.endsWith('@dummy.visitexpo.internal');
+
       return {
         _id: a._id,
         userId: dbUser?._id ? String(dbUser._id) : uid,
         userName: resolvedName,
-        userCompany: resolvedCompany,
+        userCompany: isDummy ? '' : resolvedCompany,
         userRole: dbUser?.role || a.userRole || 'visitor',
-        userAvatar: dbUser?.avatar || a.userAvatar || '',
+        userAvatar: isDummy ? '' : (dbUser?.avatar || a.userAvatar || ''),
         type: a.type,
         status: a.status,
         isInterested: Boolean(a.isInterested || ['interested', 'both'].includes(a.type)),
         isFollowed: Boolean(a.isFollowed || ['follower', 'both'].includes(a.type)),
+        isDummy,
         createdAt: a.createdAt
       };
     });
@@ -823,13 +826,30 @@ export const getOrganizerEngagements = async (req, res) => {
       ]
     };
 
-    const attendees = await EventEngagement.find(query).sort({ createdAt: -1 });
+    const rawAttendees = await EventEngagement.find(query).sort({ createdAt: -1 }).lean();
+    const isAdminCaller = req.user?.role === 'super_admin' || req.headers['x-admin-proxy'] === 'visitexpo-admin';
+
+    const attendees = rawAttendees.map((a) => {
+      const isDummy = Boolean(a.isDummy) || String(a.userEmail || '').toLowerCase().endsWith('@dummy.visitexpo.internal');
+      if (!isDummy || isAdminCaller) return { ...a, isDummy };
+      // Hide dummy email/phone/company/designation for organiser views — only show name
+      return {
+        ...a,
+        isDummy: true,
+        userEmail: '',
+        userPhone: '',
+        userCompany: '',
+        userDesignation: '',
+        userCity: '',
+        userCountry: ''
+      };
+    });
 
     const interestedCount = attendees.filter(
-      (a) => a.type === 'interested' || a.type === 'both'
+      (a) => a.type === 'interested' || a.type === 'both' || a.isInterested
     ).length;
     const followersCount = attendees.filter(
-      (a) => a.type === 'follower' || a.type === 'both'
+      (a) => a.type === 'follower' || a.type === 'both' || a.isFollowed
     ).length;
 
     return res.status(200).json({
@@ -860,6 +880,7 @@ export const getAllEngagements = async (req, res) => {
       slug,
       type, // 'interested' | 'follower' | 'all'
       status = 'active',
+      dummyFilter = 'all', // 'all' | 'real' | 'dummy'
       search,
       page = 1,
       limit = 50
@@ -869,6 +890,12 @@ export const getAllEngagements = async (req, res) => {
 
     if (status && status !== 'all') {
       query.status = status;
+    }
+
+    if (dummyFilter === 'dummy') {
+      query.isDummy = true;
+    } else if (dummyFilter === 'real') {
+      query.isDummy = { $ne: true };
     }
 
     if (slug) {
@@ -899,8 +926,10 @@ export const getAllEngagements = async (req, res) => {
     const limitNum = parseInt(limit, 10) || 50;
     const skip = (pageNum - 1) * limitNum;
 
-    const [engagements, total, totalInterested, totalFollowers, distinctEvents, totalBuyers] = await Promise.all([
-      EventEngagement.find(query).sort({ createdAt: -1 }).skip(skip).limit(limitNum),
+    const isAdminCaller = req.user?.role === 'super_admin' || req.headers['x-admin-proxy'] === 'visitexpo-admin';
+
+    const [rawEngagements, total, totalInterested, totalFollowers, distinctEvents, totalBuyers, totalDummy] = await Promise.all([
+      EventEngagement.find(query).sort({ createdAt: -1 }).skip(skip).limit(limitNum).lean(),
       EventEngagement.countDocuments(query),
       EventEngagement.countDocuments({ status: 'active', type: { $in: ['interested', 'both'] } }),
       EventEngagement.countDocuments({ status: 'active', type: { $in: ['follower', 'both'] } }),
@@ -912,8 +941,24 @@ export const getAllEngagements = async (req, res) => {
           { userDesignation: { $regex: /procurement|buyer|sourcing|director|manager|executive|officer|delegate/i } },
           { type: { $in: ['interested', 'both'] } }
         ]
-      })
+      }),
+      EventEngagement.countDocuments({ status: 'active', isDummy: true })
     ]);
+
+    const engagements = rawEngagements.map((e) => {
+      const isDummy = Boolean(e.isDummy) || String(e.userEmail || '').toLowerCase().endsWith('@dummy.visitexpo.internal');
+      if (!isDummy || isAdminCaller) return { ...e, isDummy };
+      return {
+        ...e,
+        isDummy: true,
+        userEmail: '',
+        userPhone: '',
+        userCompany: '',
+        userDesignation: '',
+        userCity: '',
+        userCountry: ''
+      };
+    });
 
     return res.status(200).json({
       success: true,
@@ -928,6 +973,7 @@ export const getAllEngagements = async (req, res) => {
           totalInterested,
           totalFollowers,
           totalBuyers,
+          totalDummy,
           totalEvents: distinctEvents.length
         }
       }
@@ -984,12 +1030,18 @@ export const deleteEngagement = async (req, res) => {
       // Only delete this engagement record and any matching visitor registration for this event
       await EventEngagement.findByIdAndDelete(engagement._id);
 
-      // Clean up matching visitor registration for this event if exists
+      // Clean up matching visitor registration and any dummy lead for this event if exists
       if (userEmail && eventSlug) {
         const ev = await Event.findOne({ slug: eventSlug }).select('_id');
         if (ev) {
           await Visitor.deleteMany({ email: userEmail, event: ev._id });
+          if (engagement.isDummy || userEmail.endsWith('@dummy.visitexpo.internal')) {
+            await Lead.deleteMany({ email: userEmail, event: ev._id, isDummy: true });
+          }
         }
+      }
+      if (engagement.isDummy || userEmail.endsWith('@dummy.visitexpo.internal')) {
+        await Lead.deleteMany({ email: userEmail, isDummy: true });
       }
     }
 

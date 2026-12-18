@@ -70,17 +70,35 @@ router.post('/user/toggle', protect, async (req, res) => {
     const { targetUserId, targetEmail, targetEngagementId, targetName, targetCompany, targetRole } = req.body;
     let cleanTargetEmail = String(targetEmail || '').trim().toLowerCase();
     let lookupUserId = targetUserId;
+    let isDummyTarget =
+      String(lookupUserId || '').startsWith('dummy_') ||
+      cleanTargetEmail.endsWith('@dummy.visitexpo.internal');
 
-    if (!lookupUserId && !cleanTargetEmail && targetEngagementId && mongoose.isValidObjectId(targetEngagementId)) {
+    if (targetEngagementId && mongoose.isValidObjectId(targetEngagementId)) {
       const engDoc = await EventEngagement.findById(targetEngagementId)
-        .select('user userId userEmail')
+        .select('user userId userEmail isDummy')
         .lean();
       if (engDoc) {
-        lookupUserId = String(engDoc.userId || engDoc.user || '');
+        if (engDoc.isDummy || String(engDoc.userEmail || '').toLowerCase().endsWith('@dummy.visitexpo.internal') || String(engDoc.userId || '').startsWith('dummy_')) {
+          isDummyTarget = true;
+        }
+        if (!lookupUserId) {
+          lookupUserId = String(engDoc.userId || engDoc.user || '');
+        }
         if (!cleanTargetEmail && engDoc.userEmail) {
           cleanTargetEmail = String(engDoc.userEmail).trim().toLowerCase();
         }
       }
+    }
+
+    if (isDummyTarget) {
+      const privacyMsg = "For privacy reasons, this user doesn't allow others to follow them.";
+      return res.status(403).json({
+        success: false,
+        privacyRestricted: true,
+        error: privacyMsg,
+        message: privacyMsg
+      });
     }
 
     let resolvedTargetUser = null;
