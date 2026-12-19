@@ -11,6 +11,7 @@ import User from '../models/User.js';
 import Organization from '../models/Organization.js';
 import { protect, authorize } from '../middlewares/auth.js';
 import { hasGrowthPromotionAccess } from '../services/promotionAudienceService.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -190,6 +191,21 @@ router.post('/request', protect, async (req, res, next) => {
       badgeText: (badgeText && badgeText.trim()) || 'Growth Spotlight',
       requestedDays: Math.min(Math.max(Number(requestedDays) || 14, 3), 60),
       status: 'pending'
+    });
+
+    triggerAdminNotification({
+      title: `New Banner Spotlight Request: ${resolvedHeadline}`,
+      message: `${req.user?.name || req.user?.email || 'An organiser'} requested a ${bannerRequest.requestedDays}-day landing banner spotlight for "${event.title}".`,
+      category: 'request',
+      subType: 'banner_request',
+      priority: 'normal',
+      url: '/banner-spotlight',
+      permission: 'events.view',
+      metadata: {
+        bannerRequestId: String(bannerRequest._id),
+        eventTitle: event.title,
+        requesterEmail: req.user?.email || ''
+      }
     });
 
     res.status(201).json({

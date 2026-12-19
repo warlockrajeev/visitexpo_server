@@ -7,6 +7,7 @@ import express from 'express';
 import ContactMessage from '../models/ContactMessage.js';
 import { protect, requirePermission } from '../middlewares/auth.js';
 import { logUserActivity } from '../utils/activityLogger.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -72,6 +73,22 @@ router.post('/', async (req, res, next) => {
         }
       },
       source: 'server_hook'
+    });
+
+    triggerAdminNotification({
+      title: `New Contact Inquiry (${contact.role || 'Visitor'})`,
+      message: `${contact.name} (${contact.email}): "${contact.message.slice(0, 140)}"`,
+      category: 'support',
+      subType: 'contact_inquiry',
+      priority: 'normal',
+      url: '/contacts',
+      permission: 'contacts.manage',
+      metadata: {
+        contactId: String(contact._id),
+        source: finalSource,
+        requesterName: contact.name,
+        requesterEmail: contact.email
+      }
     });
 
     res.status(201).json({

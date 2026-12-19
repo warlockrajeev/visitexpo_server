@@ -17,6 +17,7 @@ import EventService from '../services/EventService.js';
 import UserRepository from '../repositories/UserRepository.js';
 import { verifyAccessToken } from '../utils/jwt.js';
 import { wordpressLimiter } from '../middlewares/rateLimiter.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 import {
   canonicalizeCategoryName,
   canonicalizeCountryName,
@@ -966,6 +967,26 @@ router.post('/onboard-organizer', async (req, res, next) => {
     }
 
     const updatedQuota = await getOrganizerClaimQuota(userId);
+
+    if (targetEvent) {
+      triggerAdminNotification({
+        title: claimType === 'create_new'
+          ? `New Event Submitted: ${targetEvent.title}`
+          : `New Event Claim Request: ${targetEvent.title}`,
+        message: `${effectiveOrgName || userObj?.name || effectiveEmail || 'An organiser'} submitted ${claimType === 'create_new' ? 'a new event' : 'an ownership claim'} awaiting Admin approval.`,
+        category: 'approval',
+        subType: claimType === 'create_new' ? 'event_submission' : 'event_claim',
+        priority: 'high',
+        url: '/moderation',
+        permission: 'moderation.view',
+        metadata: {
+          eventId: String(targetEvent._id),
+          eventTitle: targetEvent.title,
+          requesterName: effectiveOrgName || userObj?.name || '',
+          requesterEmail: effectiveEmail || userObj?.email || ''
+        }
+      });
+    }
 
     res.status(201).json({
       success: true,

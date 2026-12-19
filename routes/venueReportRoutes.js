@@ -2,6 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import VenueReport from '../models/VenueReport.js';
 import { protect, requirePermission } from '../middlewares/auth.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -63,6 +64,22 @@ router.post('/', async (req, res, next) => {
       userId: typeof userId === 'string' ? userId.trim() : '',
       userEmail: typeof userEmail === 'string' ? userEmail.trim() : '',
       userName: typeof userName === 'string' ? userName.trim() : ''
+    });
+
+    triggerAdminNotification({
+      title: `New Venue Report: ${report.venueName}`,
+      message: `${report.userName || report.userEmail || 'A user'} reported "${category.replace(/_/g, ' ')}" — ${report.description.slice(0, 140)}`,
+      category: 'report',
+      subType: 'venue_report',
+      priority: 'urgent',
+      url: '/venue-reports',
+      permission: 'venues.manage',
+      metadata: {
+        reportId: String(report._id),
+        venueName: report.venueName,
+        requesterName: report.userName,
+        requesterEmail: report.userEmail
+      }
     });
 
     return res.status(201).json({

@@ -11,6 +11,7 @@ import FeaturedOrganizer from '../models/FeaturedOrganizer.js';
 import User from '../models/User.js';
 import Organization from '../models/Organization.js';
 import { protect, authorize } from '../middlewares/auth.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -363,6 +364,21 @@ router.post('/apply', protect, async (req, res, next) => {
     });
 
     await newFeatured.save();
+
+    triggerAdminNotification({
+      title: `New Featured Organiser Application: ${newFeatured.name}`,
+      message: `${user.name || user.email} applied for Featured Organiser showcase placement.`,
+      category: 'approval',
+      subType: 'featured_organizer',
+      priority: 'high',
+      url: '/featured-organizers',
+      permission: 'organizers.view',
+      metadata: {
+        featuredId: String(newFeatured._id),
+        organizerName: newFeatured.name,
+        requesterEmail: user.email
+      }
+    });
 
     res.status(201).json({
       success: true,

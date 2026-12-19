@@ -17,6 +17,7 @@ import { verifyAccessToken } from '../utils/jwt.js';
 import TwoFactorService from '../services/twoFactorService.js';
 import { CURATED_DISCOVERY_EXHIBITORS } from '../data/curatedDiscoveryExhibitors.js';
 import exhibitorEnquiryRoutes, { createExhibitorEnquiry } from './exhibitorEnquiryRoutes.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 router.use('/enquiries', exhibitorEnquiryRoutes);
@@ -332,6 +333,22 @@ router.post('/register', async (req, res, next) => {
         await user.save();
       }
     }
+
+    triggerAdminNotification({
+      title: `New Exhibitor Request: ${exhibitor.name}`,
+      message: `${exhibitor.name} (${normalizedEmail}) applied to exhibit at "${event?.title || 'Exhibition'}".`,
+      category: 'approval',
+      subType: 'exhibitor_registration',
+      priority: 'high',
+      url: '/moderation',
+      permission: 'exhibitors.view',
+      metadata: {
+        exhibitorId: String(exhibitor._id),
+        eventTitle: event?.title || '',
+        requesterName: exhibitor.name,
+        requesterEmail: normalizedEmail
+      }
+    });
 
     res.status(201).json({
       success: true,

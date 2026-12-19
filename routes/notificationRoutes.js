@@ -6,13 +6,166 @@
 import express from 'express';
 import Notification from '../models/Notification.js';
 import User from '../models/User.js';
-import { protect } from '../middlewares/auth.js';
+import { protect, authorize } from '../middlewares/auth.js';
+import { verifyAccessToken } from '../utils/jwt.js';
 import { hasGrowthPushAccess, sendOneSignalPush } from '../services/oneSignalService.js';
+import { registerAdminSseClient, notifyAdmins } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
 const ONESIGNAL_APP_ID = process.env.ONESIGNAL_APP_ID || '8d4b76bc-4946-409f-ab83-ff904d60c12e';
 const ONESIGNAL_SAFARI_WEB_ID = process.env.ONESIGNAL_SAFARI_WEB_ID || 'web.onesignal.auto.37a647a2-1bdc-46a8-a505-4f4cc6400a46';
+
+// =========================================================================
+// ADMIN REAL-TIME PUSH & NOTIFICATION CENTER ENDPOINTS
+// =========================================================================
+
+// @desc    Real-time Server-Sent Events (SSE) push stream for Admin Panel
+// @route   GET /api/notifications/admin/stream
+router.get('/admin/stream', async (req, res) => {
+  try {
+    let token = null;
+    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
+      token = req.headers.authorization.split(' ')[1];
+    } else if (req.query?.token) {
+      token = String(req.query.token).trim();
+    }
+
+    if (!token) {
+      return res.status(401).json({ success: false, message: 'Authentication token required.' });
+    }
+
+    const decoded = verifyAccessToken(token);
+    const role = String(decoded?.role || '').toLowerCase();
+    if (!decoded?.id || !['super_admin', 'sub_admin', 'admin'].includes(role)) {
+      return res.status(403).json({ success: false, message: 'Admin access required.' });
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+
+    res.write(`event: connected\ndata: ${JSON.stringify({ connected: true, userId: String(decoded.id), timestamp: new Date().toISOString() })}\n\n`);
+
+    const unregister = registerAdminSseClient(decoded.id, res);
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(`: heartbeat ${Date.now()}\n\n`);
+      } catch (_) {
+        clearInterval(heartbeat);
+        unregister();
+      }
+    }, 25000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      unregister();
+    });
+  } catch (error) {
+    if (!res.headersSent) {
+      res.status(500).json({ success: false, message: 'Could not initialize notification stream.' });
+    }
+  }
+});
+
+// @desc    Get Admin Panel notifications with category counts
+// @route   GET /api/notifications/admin
+router.get('/admin', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res, next) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(5, parseInt(req.query.limit, 10) || 25));
+    const skip = (page - 1) * limit;
+    const category = String(req.query.category || 'all').toLowerCase().trim();
+    const unreadOnly = String(req.query.unreadOnly || '').toLowerCase() === 'true';
+
+    const query = { user: userId };
+    if (unreadOnly) query.isRead = false;
+    if (category && category !== 'all') {
+      query['metadata.category'] = category;
+    }
+
+    const [notifications, total, unreadCount, categoryAgg] = await Promise.all([
+      Notification.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      Notification.countDocuments(query),
+      Notification.countDocuments({ user: userId, isRead: false }),
+      Notification.aggregate([
+        { $match: { user: userId, isRead: false } },
+        {
+          $group: {
+            _id: { $ifNull: ['$metadata.category', 'request'] },
+            count: { $sum: 1 }
+          }
+        }
+      ])
+    ]);
+
+    const categoryCounts = {
+      all: unreadCount,
+      report: 0,
+      approval: 0,
+      request: 0,
+      support: 0
+    };
+    categoryAgg.forEach((entry) => {
+      const key = String(entry._id || '').toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(categoryCounts, key)) {
+        categoryCounts[key] = entry.count;
+      }
+    });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        notifications,
+        total,
+        unreadCount,
+        categoryCounts,
+        page,
+        pages: Math.ceil(total / limit),
+        externalId: String(userId),
+        appId: ONESIGNAL_APP_ID,
+        safariWebId: ONESIGNAL_SAFARI_WEB_ID
+      }
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Send live test push notification to logged-in Admin
+// @route   POST /api/notifications/admin/test-push
+router.post('/admin/test-push', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res, next) => {
+  try {
+    const userId = req.user._id || req.user.id;
+    const result = await notifyAdmins({
+      targetUserId: userId,
+      title: 'VisitAdmin Push Alerts Active',
+      message: 'Live push notifications are working! You will be alerted immediately when new reports, claims, pass requests, or support queries arrive.',
+      category: 'report',
+      subType: 'test_push',
+      priority: 'high',
+      url: '/moderation',
+      metadata: {
+        isTest: true,
+        triggeredBy: req.user.email || req.user.name || 'Admin',
+        timestamp: new Date().toISOString()
+      }
+    });
+
+    res.status(200).json({
+      success: true,
+      message: 'Test push notification dispatched to your Admin account.',
+      notification: result.notifications?.[0] || null
+    });
+  } catch (error) {
+    next(error);
+  }
+});
 
 // @desc    Get user's notifications and unread count
 // @route   GET /api/notifications

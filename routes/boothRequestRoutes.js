@@ -18,6 +18,7 @@ import { syncUserCompanyName } from '../services/companyProfileHelper.js';
 import { notifyFollowersOnActivity } from '../services/followNotificationService.js';
 import { sendOrganizerBoothCountNotification } from '../services/emailService.js';
 import { logUserActivity } from '../utils/activityLogger.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -462,6 +463,23 @@ router.post('/', protect, async (req, res) => {
       ).trim(),
       message: requesterMessage,
       status: 'new'
+    });
+
+    triggerAdminNotification({
+      title: `New Booth Request: ${matchedEvent?.title || cleanTitle}`,
+      message: `${requesterName}${requesterCompany ? ` (${requesterCompany})` : ''} requested ${allowedCategory === 'stall' ? 'stall/booth space' : 'event details'} for "${matchedEvent?.title || cleanTitle}".`,
+      category: 'request',
+      subType: 'booth_request',
+      priority: 'high',
+      url: '/booth-requests',
+      permission: 'contacts.manage',
+      metadata: {
+        requestId: String(createdRequest._id),
+        eventTitle: matchedEvent?.title || cleanTitle,
+        requesterName,
+        requesterEmail,
+        requesterCompany
+      }
     });
 
     // Replace/sync the user's company name in backend if entered (non-blocking so a secondary profile sync error never fails booth creation)

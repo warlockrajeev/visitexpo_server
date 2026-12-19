@@ -13,6 +13,7 @@ import { verifyAccessToken } from '../utils/jwt.js';
 import { syncUserCompanyName } from '../services/companyProfileHelper.js';
 import { notifyFollowersOnActivity } from '../services/followNotificationService.js';
 import { logUserActivity } from '../utils/activityLogger.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -356,6 +357,28 @@ router.post('/', protect, async (req, res) => {
       const syncRes = await syncUserCompanyName(req.user.id, requesterCompany);
       if (syncRes?.company) updatedCompany = syncRes.company;
     }
+
+    const requestTypeLabels = {
+      speaker: 'Speaker Application',
+      delegation: 'VIP Delegation Request',
+      travel_discount: 'Hotel & Flight Discount Request'
+    };
+    triggerAdminNotification({
+      title: `New ${requestTypeLabels[requestType] || 'Event Request'}: ${matchedEvent?.title || cleanTitle}`,
+      message: `${requesterName}${updatedCompany ? ` (${updatedCompany})` : ''} submitted a ${(requestTypeLabels[requestType] || 'request').toLowerCase()}.`,
+      category: 'request',
+      subType: `event_request_${requestType}`,
+      priority: 'normal',
+      url: '/event-requests',
+      permission: 'contacts.manage',
+      metadata: {
+        requestId: String(created._id),
+        requestType,
+        eventTitle: matchedEvent?.title || cleanTitle,
+        requesterName,
+        requesterEmail
+      }
+    });
 
     try {
       const activityLabels = {

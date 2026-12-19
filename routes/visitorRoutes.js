@@ -19,6 +19,7 @@ import { protect, authorize } from '../middlewares/auth.js';
 import { notifyOrganizerOnVisitor } from '../services/oneSignalService.js';
 import { createVisitorQrCode, ensureVisitorQrCode } from '../services/visitorBadgeService.js';
 import { logUserActivity } from '../utils/activityLogger.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 const FREE_VISITOR_REGISTRATION_LIMIT = 3;
@@ -592,6 +593,26 @@ const registerVisitor = async (req, res, next, { enforceFreePlanLimit = false } 
       additionalAttendees: cleanedAdditionalAttendees,
       attendanceType: attendanceType || 'in_person'
     });
+
+    if (initialRegistrationStatus === 'pending') {
+      const ticketLabel = parsedTicketCount > 1 ? `${parsedTicketCount} tickets` : '1 ticket';
+      triggerAdminNotification({
+        title: `New Visitor Pass Request: ${event?.title || 'Exhibition'}`,
+        message: `${name}${company ? ` (${company})` : ''} requested ${ticketLabel} for "${event?.title || 'Exhibition'}".`,
+        category: 'request',
+        subType: 'visitor_pass',
+        priority: 'normal',
+        url: '/visitors',
+        permission: 'visitors.view',
+        metadata: {
+          visitorId: String(visitor._id),
+          eventTitle: event?.title || '',
+          ticketCount: parsedTicketCount,
+          requesterName: name,
+          requesterEmail: email.toLowerCase()
+        }
+      });
+    }
 
     if (event.ticketingMode === 'free_then_paid') {
       try {

@@ -7,6 +7,7 @@ import express from 'express';
 import SupportTicket from '../models/SupportTicket.js';
 import User from '../models/User.js';
 import { protect } from '../middlewares/auth.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -150,6 +151,22 @@ router.post('/', async (req, res, next) => {
       category: category || 'technical',
       priority: priority || 'medium',
       status: 'open'
+    });
+
+    triggerAdminNotification({
+      title: `New Support Ticket (${ticket.ticketId}): ${ticket.title}`,
+      message: `${ticket.reporterName} (${ticket.reporterEmail}): ${ticket.description.slice(0, 140)}`,
+      category: 'support',
+      subType: 'support_ticket',
+      priority: ticket.priority === 'urgent' || ticket.priority === 'high' ? 'high' : 'normal',
+      url: '/tickets',
+      permission: 'tickets.manage',
+      metadata: {
+        ticketId: ticket.ticketId,
+        ticketDbId: String(ticket._id),
+        requesterName: ticket.reporterName,
+        requesterEmail: ticket.reporterEmail
+      }
     });
 
     res.status(201).json({
@@ -350,6 +367,23 @@ router.post('/:id/responses', async (req, res, next) => {
     }
 
     await ticket.save();
+
+    if (!isAdminReply) {
+      triggerAdminNotification({
+        title: `New Reply on Ticket ${ticket.ticketId}`,
+        message: `${userDoc?.name || req.user.email || 'Client'}: "${message.trim().slice(0, 140)}"`,
+        category: 'support',
+        subType: 'support_ticket_reply',
+        priority: 'normal',
+        url: '/tickets',
+        permission: 'tickets.manage',
+        metadata: {
+          ticketId: ticket.ticketId,
+          ticketDbId: String(ticket._id),
+          requesterEmail: req.user.email || ''
+        }
+      });
+    }
 
     res.status(200).json({
       success: true,

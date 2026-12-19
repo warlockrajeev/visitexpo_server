@@ -29,6 +29,8 @@ import Lead from '../models/Lead.js';
 import Review from '../models/Review.js';
 import BoothRequest from '../models/BoothRequest.js';
 import EventRequest from '../models/EventRequest.js';
+import EventReport from '../models/EventReport.js';
+import VenueReport from '../models/VenueReport.js';
 import UserActivity from '../models/UserActivity.js';
 import { syncHistoricalActivitiesToMonitor } from '../utils/activityLogger.js';
 import { verifyPromotionSMTP } from '../services/promotionEmailService.js';
@@ -3461,7 +3463,9 @@ router.get('/pending-summary', async (req, res, next) => {
       pendingBoothRequests,
       pendingEventRequests,
       pendingPassRequests,
-      postponedEvents
+      postponedEvents,
+      pendingEventReports,
+      pendingVenueReports
     ] = await Promise.all([
       Promise.resolve(0),
       Exhibitor.countDocuments({ status: 'pending', moderationArchived: { $ne: true } }),
@@ -3471,7 +3475,9 @@ router.get('/pending-summary', async (req, res, next) => {
       BoothRequest.countDocuments({ status: 'new' }),
       EventRequest.countDocuments({ status: 'new' }),
       Visitor.countDocuments({ registrationStatus: 'pending' }),
-      Event.countDocuments({ $or: [{ isPostponed: true }, { dateTBA: true }] })
+      Event.countDocuments({ $or: [{ isPostponed: true }, { dateTBA: true }] }),
+      EventReport.countDocuments({ status: { $in: ['pending', 'reviewing'] } }),
+      VenueReport.countDocuments({ status: { $in: ['pending', 'reviewing'] } })
     ]);
 
     const pendingExhibitors = pendingExhibitorsCount;
@@ -3492,6 +3498,8 @@ router.get('/pending-summary', async (req, res, next) => {
         pendingEventRequests,
         pendingPassRequests,
         postponedEvents,
+        pendingEventReports,
+        pendingVenueReports,
         totalPending
       }
     });

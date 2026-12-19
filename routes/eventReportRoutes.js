@@ -4,6 +4,7 @@ import EventReport from '../models/EventReport.js';
 import User from '../models/User.js';
 import Notification from '../models/Notification.js';
 import { protect, requirePermission } from '../middlewares/auth.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 
@@ -141,6 +142,22 @@ router.post('/', protect, async (req, res, next) => {
       lastMessageAt: new Date()
     });
 
+    triggerAdminNotification({
+      title: `New Event Report: ${report.eventTitle}`,
+      message: `${finalName || resolvedEmail || 'A user'} reported "${category.replace(/_/g, ' ')}" — ${report.description.slice(0, 140)}`,
+      category: 'report',
+      subType: 'event_report',
+      priority: 'urgent',
+      url: '/event-reports',
+      permission: 'events.view',
+      metadata: {
+        reportId: String(report._id),
+        eventTitle: report.eventTitle,
+        requesterName: finalName,
+        requesterEmail: report.userEmail
+      }
+    });
+
     return res.status(201).json({
       success: true,
       message: 'Event report submitted to admin for review. You can track status and replies under My Reports in your dashboard.',
@@ -236,6 +253,22 @@ router.post('/:id/reply', protect, async (req, res, next) => {
     report.unreadByUser = 0;
     report.lastMessageAt = new Date();
     await report.save();
+
+    triggerAdminNotification({
+      title: `User Replied on Event Report: ${report.eventTitle}`,
+      message: `${senderName} replied: "${text.slice(0, 160)}"`,
+      category: 'report',
+      subType: 'event_report_reply',
+      priority: 'high',
+      url: '/event-reports',
+      permission: 'events.view',
+      metadata: {
+        reportId: String(report._id),
+        eventTitle: report.eventTitle,
+        requesterName: senderName,
+        requesterEmail: uEmail || report.userEmail || ''
+      }
+    });
 
     return res.status(200).json({
       success: true,

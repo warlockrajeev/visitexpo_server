@@ -30,6 +30,7 @@ import { verifyAccessToken } from '../utils/jwt.js';
 import LocationFeasibilityService from '../services/LocationFeasibilityService.js';
 import { invalidateVenuesCache } from '../controllers/venueController.js';
 import { notifyFollowersOnActivity } from '../services/followNotificationService.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 import {
   normalizeTicketingFields,
   syncDefaultTicketTierForEvent
@@ -1443,6 +1444,22 @@ router.post('/', protect, authorize('super_admin', 'organizer', 'event_manager')
 
     // Only sync to WordPress and notify public followers when the event is actually published (admin-approved)
     let createdEvent = event;
+    if (event.status === 'draft') {
+      triggerAdminNotification({
+        title: `New Event Awaiting Approval: ${event.title}`,
+        message: `${event.orgName || req.user.name || req.user.email || 'An organiser'} submitted "${event.title}"${event.city ? ` (${event.city})` : ''} for Admin review.`,
+        category: 'approval',
+        subType: 'event_submission',
+        priority: 'high',
+        url: '/moderation',
+        permission: 'moderation.view',
+        metadata: {
+          eventId: String(event._id),
+          eventTitle: event.title,
+          requesterEmail: req.user.email || ''
+        }
+      });
+    }
     if (event.status === 'published') {
       await syncEventToWordPress(event._id);
       createdEvent = (await Event.findById(event._id)) || event;

@@ -2,6 +2,7 @@ import express from 'express';
 import OrganizerSupportConversation from '../models/OrganizerSupportConversation.js';
 import User from '../models/User.js';
 import { authorize, protect } from '../middlewares/auth.js';
+import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
 const MAX_MESSAGE_LENGTH = 4000;
@@ -72,6 +73,21 @@ router.post('/conversation/messages', authorize('organizer'), async (req, res, n
     conversation.status = 'open';
     await conversation.save();
     await conversation.populate('organizer', 'name email');
+
+    triggerAdminNotification({
+      title: `Organiser Support Message from ${sender?.name || sender?.email || 'Organiser'}`,
+      message: text.slice(0, 180),
+      category: 'support',
+      subType: 'organizer_support_chat',
+      priority: 'high',
+      url: '/organizer-support',
+      permission: 'chat_organizers.view',
+      metadata: {
+        conversationId: String(conversation._id),
+        requesterName: sender?.name || '',
+        requesterEmail: sender?.email || ''
+      }
+    });
 
     res.status(200).json({ success: true, conversation });
   } catch (error) {
