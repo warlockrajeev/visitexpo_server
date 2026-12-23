@@ -457,6 +457,14 @@ class EventService {
     return await EventRepository.getCities();
   }
 
+  async getCountries() {
+    return await EventRepository.getCountries();
+  }
+
+  async getLocations() {
+    return await EventRepository.getLocations();
+  }
+
   async getOrganizers() {
     return await EventRepository.getOrganizers();
   }

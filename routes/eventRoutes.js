@@ -151,9 +151,44 @@ async function syncDefaultTicketTier(eventId, body) {
 // Get events list with pagination, search, sorting and filtering
 router.get('/', wordpressLimiter, async (req, res, next) => {
   try {
-    const { search, category, city, venue, page, limit, sort, organizerId, status, all, upcoming, slugs } = req.query;
+    const {
+      search,
+      category,
+      city,
+      country,
+      state,
+      venue,
+      dateFrom,
+      dateTo,
+      eventType,
+      freeOnly,
+      page,
+      limit,
+      sort,
+      organizerId,
+      status,
+      all,
+      upcoming,
+      slugs
+    } = req.query;
     
-    const filters = { search, category, city, venue, organizerId, status, all, upcoming, slugs };
+    const filters = {
+      search,
+      category,
+      city,
+      country,
+      state,
+      venue,
+      dateFrom,
+      dateTo,
+      eventType,
+      freeOnly,
+      organizerId,
+      status,
+      all,
+      upcoming,
+      slugs
+    };
     
     // Default options (nearest upcoming date events first)
     let parsedSort = { startDate: 1 };
@@ -214,6 +249,26 @@ router.get('/cities', wordpressLimiter, async (req, res, next) => {
   try {
     const cities = await EventService.getCities();
     res.status(200).json({ success: true, cities });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Distinct list of countries
+router.get('/countries', wordpressLimiter, async (req, res, next) => {
+  try {
+    const countries = await EventService.getCountries();
+    res.status(200).json({ success: true, countries });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Distinct city/state/country combinations for cascading location filters
+router.get('/locations', wordpressLimiter, async (req, res, next) => {
+  try {
+    const locations = await EventService.getLocations();
+    res.status(200).json({ success: true, locations });
   } catch (error) {
     next(error);
   }

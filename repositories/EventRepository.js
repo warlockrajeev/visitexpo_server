@@ -93,6 +93,29 @@ class EventRepository extends BaseRepository {
     return await this.model.distinct('city', { status: 'published' });
   }
 
+  async getCountries() {
+    return await this.model.distinct('country', { status: 'published' });
+  }
+
+  async getLocations() {
+    return await this.model.aggregate([
+      { $match: { status: 'published', city: { $exists: true, $nin: [null, ''] } } },
+      {
+        $group: {
+          _id: {
+            city: { $toLower: { $trim: { input: { $ifNull: ['$city', ''] } } } },
+            state: { $toLower: { $trim: { input: { $ifNull: ['$state', ''] } } } },
+            country: { $toLower: { $trim: { input: { $ifNull: ['$country', ''] } } } }
+          },
+          city: { $first: '$city' },
+          state: { $first: '$state' },
+          country: { $first: '$country' }
+        }
+      },
+      { $sort: { country: 1, state: 1, city: 1 } }
+    ]);
+  }
+
   async getOrganizers() {
     return await this.model.aggregate([
       { $match: { status: 'published', organizer: { $ne: null } } },
@@ -128,6 +151,7 @@ class EventRepository extends BaseRepository {
           _id: { $toLower: { $trim: { input: '$venue' } } },
           venueName: { $first: '$venue' },
           city: { $first: '$city' },
+          state: { $first: '$state' },
           country: { $first: '$country' },
           totalEvents: { $sum: 1 },
           upcomingEvents: {
@@ -191,17 +215,86 @@ class EventRepository extends BaseRepository {
     }
 
     if (filters.category) {
-      filter.categories = filters.category;
+      const categories = Array.isArray(filters.category)
+        ? filters.category
+        : String(filters.category).split(',').map((value) => value.trim()).filter(Boolean);
+      if (categories.length === 1) filter.categories = categories[0];
+      else if (categories.length > 1) filter.categories = { $in: categories };
     }
 
     if (filters.city) {
-      const escapedCity = String(filters.city).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      filter.city = { $regex: escapedCity, $options: 'i' };
+      const cities = Array.isArray(filters.city)
+        ? filters.city
+        : String(filters.city).split(',').map((value) => value.trim()).filter(Boolean);
+      const cityConditions = cities.map((city) => ({
+        city: { $regex: String(city).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' }
+      }));
+      if (cityConditions.length === 1) Object.assign(filter, cityConditions[0]);
+      else if (cityConditions.length > 1) andConditions.push({ $or: cityConditions });
+    }
+
+    if (filters.country) {
+      const countries = Array.isArray(filters.country)
+        ? filters.country
+        : String(filters.country).split(',').map((value) => value.trim()).filter(Boolean);
+      const countryConditions = countries.map((country) => ({
+        country: { $regex: String(country).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' }
+      }));
+      if (countryConditions.length === 1) Object.assign(filter, countryConditions[0]);
+      else if (countryConditions.length > 1) andConditions.push({ $or: countryConditions });
+    }
+
+    if (filters.state) {
+      const states = Array.isArray(filters.state)
+        ? filters.state
+        : String(filters.state).split(',').map((value) => value.trim()).filter(Boolean);
+      const stateConditions = states.map((state) => ({
+        state: { $regex: String(state).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' }
+      }));
+      if (stateConditions.length === 1) Object.assign(filter, stateConditions[0]);
+      else if (stateConditions.length > 1) andConditions.push({ $or: stateConditions });
+    }
+
+    if (['physical', 'hybrid', 'virtual'].includes(String(filters.eventType || '').toLowerCase())) {
+      filter.eventType = String(filters.eventType).toLowerCase();
+    }
+
+    if (filters.freeOnly === 'true' || filters.freeOnly === true) {
+      filter.isFreeEvent = { $ne: false };
     }
 
     if (filters.venue) {
-      const escapedVenue = String(filters.venue).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      filter.venue = { $regex: escapedVenue, $options: 'i' };
+      const venues = Array.isArray(filters.venue)
+        ? filters.venue
+        : String(filters.venue).split(',').map((value) => value.trim()).filter(Boolean);
+      const venueConditions = venues.map((venue) => ({
+        venue: { $regex: String(venue).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' }
+      }));
+      if (venueConditions.length === 1) Object.assign(filter, venueConditions[0]);
+      else if (venueConditions.length > 1) andConditions.push({ $or: venueConditions });
+    }
+
+    if (filters.dateFrom || filters.dateTo) {
+      const dateFrom = filters.dateFrom ? new Date(filters.dateFrom) : null;
+      const dateTo = filters.dateTo ? new Date(filters.dateTo) : null;
+      if (
+        (dateFrom && Number.isNaN(dateFrom.getTime())) ||
+        (dateTo && Number.isNaN(dateTo.getTime()))
+      ) {
+        const error = new Error('Invalid event date range.');
+        error.statusCode = 400;
+        throw error;
+      }
+
+      if (dateTo) filter.startDate = { $lte: dateTo };
+      if (dateFrom) {
+        andConditions.push({
+          $or: [
+            { endDate: { $gte: dateFrom } },
+            { endDate: { $exists: false }, startDate: { $gte: dateFrom } }
+          ]
+        });
+      }
     }
 
     if (filters.slugs) {
