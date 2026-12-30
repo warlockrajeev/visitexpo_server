@@ -116,6 +116,16 @@ const UserSchema = new mongoose.Schema(
       type: Boolean,
       default: false
     },
+    isDummy: {
+      type: Boolean,
+      default: false,
+      index: true
+    },
+    dummySource: {
+      type: String,
+      enum: ['rapid_creation'],
+      default: null
+    },
     credits: {
       type: Number,
       default: 100

@@ -2717,7 +2717,9 @@ router.post('/rapid-create', async (req, res, next) => {
         isPhoneVerified: true,
         status: 'active',
         authProvider: 'local',
-        hasCustomPassword: true
+        hasCustomPassword: true,
+        isDummy: true,
+        dummySource: 'rapid_creation'
       });
 
       // 2. Role-specific organization & exhibitor records
@@ -2778,10 +2780,16 @@ router.get('/rapid-users', async (req, res, next) => {
     const { role, page, limit, search } = req.query;
     const nonAdminRoles = ['organizer', 'exhibitor', 'visitor'];
     const query = {};
+    const filterConditions = [];
 
     if (role === 'dummy') {
       query.role = { $in: nonAdminRoles };
-      query.email = { $regex: '@testexpo\\.in$', $options: 'i' };
+      filterConditions.push({
+        $or: [
+          { isDummy: true, dummySource: 'rapid_creation' },
+          { email: { $regex: '@testexpo\\.in$', $options: 'i' } }
+        ]
+      });
     } else if (role && role !== 'all') {
       query.role = role;
     } else {
@@ -2793,7 +2801,7 @@ router.get('/rapid-users', async (req, res, next) => {
       const regex = new RegExp(escaped, 'i');
       const matchingOrgs = await Organization.find({ name: regex }).select('_id').lean();
       const orgIds = matchingOrgs.map((o) => o._id);
-      query.$or = [
+      filterConditions.push({ $or: [
         { name: regex },
         { email: regex },
         { workEmail: regex },
@@ -2801,11 +2809,12 @@ router.get('/rapid-users', async (req, res, next) => {
         { company: regex },
         { city: regex },
         ...(orgIds.length > 0 ? [{ organization: { $in: orgIds } }] : [])
-      ];
+      ] });
     }
+    if (filterConditions.length > 0) query.$and = filterConditions;
 
     let userQuery = User.find(query)
-      .select('name email workEmail phone company city role designation industry isVerified isActive isPhoneVerified createdAt organization authProvider')
+      .select('name email workEmail phone company city role designation industry isVerified isActive isPhoneVerified createdAt organization authProvider isDummy dummySource')
       .populate('organization', 'name logo address contact gst description')
       .sort({ createdAt: -1 });
 
@@ -2831,7 +2840,17 @@ router.get('/rapid-users', async (req, res, next) => {
             dummyUsers: {
               $sum: {
                 $cond: [
-                  { $regexMatch: { input: { $ifNull: ['$email', ''] }, regex: /@testexpo\.in$/i } },
+                  {
+                    $or: [
+                      {
+                        $and: [
+                          { $eq: ['$isDummy', true] },
+                          { $eq: ['$dummySource', 'rapid_creation'] }
+                        ]
+                      },
+                      { $regexMatch: { input: { $ifNull: ['$email', ''] }, regex: /@testexpo\.in$/i } }
+                    ]
+                  },
                   1,
                   0
                 ]
