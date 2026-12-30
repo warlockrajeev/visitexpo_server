@@ -126,6 +126,7 @@ const EVENT_MODERATION_SELECT = [
   'category',
   'categories',
   'organizer',
+  'createdBy',
   'isClaimed',
   'claimedBy',
   'claimedAt',
@@ -3522,6 +3523,7 @@ router.get('/moderation/archived', async (req, res, next) => {
         .lean(),
       Event.find({ isClaimed: true, moderationArchived: true })
         .select(EVENT_MODERATION_SELECT)
+        .populate('createdBy', 'name email')
         .populate('claimedBy', 'name email')
         .populate('organizer', 'name contact')
         .sort({ moderationArchivedAt: -1, updatedAt: -1 })
@@ -3529,6 +3531,7 @@ router.get('/moderation/archived', async (req, res, next) => {
         .lean(),
       Event.find({ isClaimed: { $ne: true }, moderationArchived: true })
         .select(EVENT_MODERATION_SELECT)
+        .populate('createdBy', 'name email')
         .populate('organizer', 'name contact')
         .sort({ moderationArchivedAt: -1, updatedAt: -1 })
         .limit(limit)
@@ -3588,6 +3591,7 @@ router.put('/moderation/:type/:id/archive', async (req, res, next) => {
         { new: true }
       )
         .select(EVENT_MODERATION_SELECT)
+        .populate('createdBy', 'name email')
         .populate('claimedBy', 'name email')
         .populate('organizer', 'name contact');
 
@@ -3937,6 +3941,7 @@ router.get('/pending-claims', async (req, res, next) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
     const pendingClaims = await Event.find({ isClaimed: true, status: 'draft', moderationArchived: { $ne: true } })
       .select(EVENT_MODERATION_SELECT)
+      .populate('createdBy', 'name email')
       .populate('claimedBy', 'name email')
       .populate('organizer', 'name contact')
       .sort({ updatedAt: -1 })
@@ -3959,6 +3964,7 @@ router.get('/claim-history', async (req, res, next) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 150, 1), 500);
     const claimHistory = await Event.find({ isClaimed: true, status: 'published', moderationArchived: { $ne: true } })
       .select(EVENT_MODERATION_SELECT)
+      .populate('createdBy', 'name email')
       .populate('claimedBy', 'name email')
       .populate('organizer', 'name contact')
       .sort({ updatedAt: -1 })
@@ -4347,10 +4353,16 @@ router.get('/events/:id', async (req, res, next) => {
     const { id } = req.params;
     let event = null;
     if (mongoose.isValidObjectId(id)) {
-      event = await Event.findById(id).populate('organizer', 'name logo website email contact').lean();
+      event = await Event.findById(id)
+        .populate('organizer', 'name logo website email contact')
+        .populate('createdBy', 'name email')
+        .lean();
     }
     if (!event) {
-      event = await Event.findOne({ slug: id }).populate('organizer', 'name logo website email contact').lean();
+      event = await Event.findOne({ slug: id })
+        .populate('organizer', 'name logo website email contact')
+        .populate('createdBy', 'name email')
+        .lean();
     }
 
     if (!event) {
@@ -4553,6 +4565,7 @@ router.put('/events/:id', async (req, res, next) => {
     // Re-fetch populated
     const populated = await Event.findById(event._id)
       .populate('organizer', 'name logo website email contact')
+      .populate('createdBy', 'name email')
       .lean();
 
     res.status(200).json({
@@ -4660,6 +4673,7 @@ router.get('/pending-events', async (req, res, next) => {
     const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 200, 1), 500);
     const pendingEvents = await Event.find({ status: 'draft', isClaimed: { $ne: true }, moderationArchived: { $ne: true } })
       .select(EVENT_MODERATION_SELECT)
+      .populate('createdBy', 'name email')
       .populate('organizer', 'name contact')
       .sort({ updatedAt: -1 })
       .limit(limit)
@@ -4685,6 +4699,7 @@ router.get('/event-history', async (req, res, next) => {
       moderationArchived: { $ne: true }
     })
       .select(EVENT_MODERATION_SELECT)
+      .populate('createdBy', 'name email')
       .populate('organizer', 'name contact')
       .sort({ updatedAt: -1 })
       .limit(limit)
