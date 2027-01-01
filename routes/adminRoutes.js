@@ -5173,7 +5173,8 @@ export const ADMIN_PERMISSION_MODULES = [
     icon: 'Lock',
     permissions: [
       { id: 'subadmins.manage', label: 'Subadmins & Roles', description: 'Provision subadmins, assign permissions, suspend, and revoke access', sections: ['Subadmins & Roles'] },
-      { id: 'settings.manage', label: 'CMS & Settings', description: 'Configure platform CMS parameters, maintenance mode, and backups', sections: ['CMS & Settings'] },
+      { id: 'backups.manage', label: 'Database Backups', description: 'Run manual MongoDB backups, configure daily/weekly Google Drive schedules, and manage backup archives', sections: ['Database Backups'] },
+      { id: 'settings.manage', label: 'CMS & Settings', description: 'Configure platform CMS parameters and maintenance mode', sections: ['CMS & Settings'] },
     ]
   }
 ];
@@ -5273,6 +5274,7 @@ export const ADMIN_ROLE_PRESETS = [
       'invoices.view',
       'tickets.manage',
       'contacts.manage',
+      'backups.manage',
       'settings.manage'
     ]
   }

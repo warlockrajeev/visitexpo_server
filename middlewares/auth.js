@@ -50,6 +50,7 @@ const adminModuleRoutePrefixes = [
   ['/api/admin/contacts', ['contacts']],
   ['/api/admin/tickets', ['tickets']],
   ['/api/admin/subadmins', ['subadmins']],
+  ['/api/admin/backups', ['backups']],
   ['/api/admin/expo-reports', ['events']],
   ['/api/admin/postponed-events', ['events']],
   ['/api/plans/admin', ['plans']],
