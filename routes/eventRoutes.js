@@ -209,9 +209,13 @@ router.get('/', wordpressLimiter, async (req, res, next) => {
       }
     }
 
+    const isAdminReq = isRequestFromAdmin(req);
+    const requestedLimit = parseInt(limit, 10) || 50;
+    const maxAllowedLimit = isAdminReq ? 500 : 200;
+
     const options = {
       page: parseInt(page, 10) || 1,
-      limit: parseInt(limit, 10) || 1000,
+      limit: Math.min(Math.max(1, requestedLimit), maxAllowedLimit),
       sort: parsedSort,
       populate: 'organizer'
     };
@@ -443,10 +447,21 @@ router.get('/all-directory', async (req, res, next) => {
     const forceRefresh = req.query.refresh === 'true' || !!req.query.t;
     const allEvents = await WordPressDirectorySyncService.getFastStoredEvents({ forceRefresh });
     const parsedLimit = parseInt(req.query.limit, 10);
-    const events =
+    const sliced =
       Number.isFinite(parsedLimit) && parsedLimit > 0 && parsedLimit < allEvents.length
         ? allEvents.slice(0, parsedLimit)
         : allEvents;
+    const isSitemapFields = String(req.query.fields || '').toLowerCase() === 'sitemap';
+    const events = isSitemapFields
+      ? sliced.map((ev) => ({
+          slug: ev.slug,
+          updatedAt: ev.updatedAt,
+          createdAt: ev.createdAt,
+          startDate: ev.startDate,
+          endDate: ev.endDate,
+          status: ev.status
+        }))
+      : sliced;
     res.status(200).json({
       success: true,
       count: events.length,
@@ -1710,7 +1725,7 @@ router.delete('/:id', protect, authorize('super_admin', 'sub_admin', 'admin', 'o
         }),
         Event.findByIdAndDelete(event._id)
       ]);
-    } else if (!isSuperAdmin) {
+    } else if (!isAdminCaller) {
       return res.status(404).json({ success: false, error: 'Event not found' });
     }
 
@@ -1730,7 +1745,7 @@ router.delete('/:id', protect, authorize('super_admin', 'sub_admin', 'admin', 'o
         wpPostId: String(req.body?.wpPostId || event?.wpPostId || targetId),
         deletedAt: new Date(),
         deletedBy: req.user.id || null,
-        reason: req.body?.reason || (isSuperAdmin ? 'Deleted by Super Admin' : 'Deleted by Organizer')
+        reason: req.body?.reason || (isAdminCaller ? 'Deleted by Super Admin' : 'Deleted by Organizer')
       },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );

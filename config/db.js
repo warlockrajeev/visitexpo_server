@@ -10,7 +10,7 @@ const connectDB = async () => {
 
   const options = {
     autoIndex: process.env.NODE_ENV !== 'production', // Avoid runtime index-build overhead in production
-    maxPoolSize: 10,  // Maintain up to 10 socket connections
+    maxPoolSize: 25,  // Maintain up to 25 socket connections for concurrent API bursts
     serverSelectionTimeoutMS: 5000, // Timeout after 5s instead of 30s
     socketTimeoutMS: 120000, // Allow up to 120s for large backup/export cursors
   };
