@@ -212,6 +212,14 @@ export const hasModuleActionPermission = (permissions, moduleId, action) => {
   );
 };
 
+const liveUserStatusCache = new Map();
+const LIVE_USER_STATUS_TTL_MS = 20 * 1000;
+
+export const invalidateLiveUserStatusCache = (userId) => {
+  if (userId) liveUserStatusCache.delete(String(userId));
+  else liveUserStatusCache.clear();
+};
+
 export const protect = async (req, res, next) => {
   let token;
 
@@ -238,10 +246,23 @@ export const protect = async (req, res, next) => {
       return next(err);
     }
 
-    // Live check in DB so suspended or deleted users are blocked immediately even with an active JWT
-    const liveUser = await User.findById(decoded.id)
-      .select('status isSuspended suspendReason')
-      .lean();
+    // Live check in DB (with 20s micro-cache so 10 parallel page calls don't trigger 10 DB reads)
+    const uidKey = String(decoded.id);
+    const nowMs = Date.now();
+    let liveUser = null;
+    const cachedStatus = liveUserStatusCache.get(uidKey);
+    if (cachedStatus && nowMs - cachedStatus.ts < LIVE_USER_STATUS_TTL_MS) {
+      liveUser = cachedStatus.user;
+    } else {
+      liveUser = await User.findById(decoded.id)
+        .select('status isSuspended suspendReason')
+        .lean();
+      if (liveUserStatusCache.size >= 1000) {
+        const firstKey = liveUserStatusCache.keys().next().value;
+        if (firstKey) liveUserStatusCache.delete(firstKey);
+      }
+      liveUserStatusCache.set(uidKey, { ts: nowMs, user: liveUser });
+    }
 
     if (!liveUser) {
       return res.status(401).json({

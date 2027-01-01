@@ -55,26 +55,27 @@ const runScheduledDatabaseBackups = async () => {
 // Start Server
 const server = app.listen(PORT, () => {
   console.log(`VisitExpo API Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
-  // Pre-warm directory and venues caches immediately after boot so pages load in milliseconds
+  // Pre-warm directory cache on boot (uses disk snapshot immediately if present)
   setTimeout(() => {
     WordPressDirectorySyncService.warmCache().catch((err) => {
       console.warn('[WarmCache] Boot warm error:', err.message);
     });
+  }, 1500);
+  // Stagger venues cache warm by 8 seconds so startup queries don't contend on shared hosting
+  setTimeout(() => {
     warmVenuesCache().catch((err) => {
       console.warn('[WarmCache] Venues warm error:', err.message);
     });
-  }, 500);
-  // Run background sync every 30 minutes
-  setInterval(autoSyncWordPressEvents, 30 * 60 * 1000);
-  // Initial sync 60 seconds after boot so initial reads don't contend with bulk writes
-  setTimeout(autoSyncWordPressEvents, 60 * 1000);
-  // Run scheduled event reminder checks every 30 minutes
+  }, 8000);
+  // Run lightweight diff-only background WordPress sync every 60 minutes (first run 15 min after boot, NOT 60s!)
+  setInterval(autoSyncWordPressEvents, 60 * 60 * 1000);
+  setTimeout(autoSyncWordPressEvents, 15 * 60 * 1000);
+  // Run scheduled event reminder checks every 30 minutes (first check 45s after boot)
   setInterval(runScheduledEventReminders, 30 * 60 * 1000);
-  // Initial check 10 seconds after boot
-  setTimeout(runScheduledEventReminders, 10 * 1000);
+  setTimeout(runScheduledEventReminders, 45 * 1000);
   // Follow up with exhibitors after four business days without a response
   setInterval(runExhibitorEnquiryReminders, 60 * 60 * 1000);
-  setTimeout(runExhibitorEnquiryReminders, 15 * 1000);
+  setTimeout(runExhibitorEnquiryReminders, 90 * 1000);
   // Check automated Daily / Weekly Google Drive database backups once per hour
   // (No immediate boot run so daytime deploys/restarts never trigger heavy backups)
   setInterval(runScheduledDatabaseBackups, 60 * 60 * 1000);

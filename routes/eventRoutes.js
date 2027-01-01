@@ -217,7 +217,9 @@ router.get('/', wordpressLimiter, async (req, res, next) => {
       page: parseInt(page, 10) || 1,
       limit: Math.min(Math.max(1, requestedLimit), maxAllowedLimit),
       sort: parsedSort,
-      populate: 'organizer'
+      select: isAdminReq ? '' : '-schedules -faqsList -sponsorsList -claimRequests',
+      lean: true,
+      populate: isAdminReq ? 'organizer' : { path: 'organizer', select: 'name logo website contact.email' }
     };
 
     const data = await EventService.queryEvents(filters, options);

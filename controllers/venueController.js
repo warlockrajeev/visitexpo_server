@@ -314,7 +314,10 @@ async function _computeAllVenuesPayload() {
 
   const now = new Date();
     const [venues, countsAgg, reviewAgg, followerAgg] = await Promise.all([
-    Venue.find().sort({ isFeatured: -1, name: 1 }).lean(),
+    Venue.find()
+      .select('name slug city state country address image logo isFeatured capacity hallsCount areaSqm rating website phone email status createdAt updatedAt')
+      .sort({ isFeatured: -1, name: 1 })
+      .lean(),
     Event.aggregate([
       { $match: { venue: { $exists: true, $ne: '' } } },
       {

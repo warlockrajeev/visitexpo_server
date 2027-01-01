@@ -128,7 +128,7 @@ function getCategoryFallback(category, title = '') {
 }
 
 // Persistent disk snapshot + in-memory cache for instant cold starts & stale-while-revalidate
-const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_TTL_MS = 30 * 60 * 1000;
 const DISK_CACHE_PATH = path.join(os.tmpdir(), 'visitexpo-all-directory-cache.json');
 
 let memoryCache = {
@@ -154,12 +154,12 @@ class WordPressDirectorySyncService {
   loadDiskCache() {
     try {
       if (!fs.existsSync(DISK_CACHE_PATH)) return;
-      const stat = fs.statSync(DISK_CACHE_PATH);
       const raw = JSON.parse(fs.readFileSync(DISK_CACHE_PATH, 'utf8'));
       if (Array.isArray(raw) && raw.length > 0) {
         memoryCache = {
           events: raw,
-          timestamp: stat.mtimeMs || 0,
+          // Mark loaded disk snapshot warm on boot so lsnode respawns don't immediately re-download 3.5 MB from Atlas
+          timestamp: Date.now(),
           ttl: CACHE_TTL_MS
         };
         console.log(`[WP-Sync] Loaded ${raw.length} cached directory events from disk snapshot.`);
@@ -582,12 +582,13 @@ class WordPressDirectorySyncService {
       const deletedPostIds = new Set((deletedEvents || []).map(d => String(d.wpPostId || '').trim().toLowerCase()).filter(Boolean));
 
       // Find existing events so we preserve ownership, rich descriptions, gallery, promoVideoUrl,
-      // and moderation status on platform/organizer-created or claimed records.
+      // and moderation status on platform/organizer-created or claimed records, and skip unchanged writes.
       const existingAllEvents = await Event.find({})
-        .select('slug wpPostId isClaimed claimedBy organizer createdBy status banner isPostponed dateTBA')
+        .select('slug wpPostId wpUrl title venue city country startDate endDate isClaimed claimedBy organizer createdBy status banner isPostponed dateTBA')
         .lean();
       const platformOwnedMap = new Map();
       const existingBannerMap = new Map();
+      const existingEventMap = new Map();
       existingAllEvents.forEach(e => {
         const isPlatformManaged = Boolean(
           e.isClaimed ||
@@ -602,11 +603,13 @@ class WordPressDirectorySyncService {
         if (e.slug) {
           const s = e.slug.toLowerCase();
           existingBannerMap.set(s, e.banner || '');
+          existingEventMap.set(s, e);
           if (isPlatformManaged) platformOwnedMap.set(s, e);
         }
         if (e.wpPostId) {
           const wp = String(e.wpPostId);
           existingBannerMap.set(wp, e.banner || '');
+          existingEventMap.set(wp, e);
           if (isPlatformManaged) platformOwnedMap.set(wp, e);
         }
       });
@@ -614,6 +617,7 @@ class WordPressDirectorySyncService {
       const bulkOps = [];
       const missingImageCandidates = [];
       let skippedCount = 0;
+      let unchangedCount = 0;
 
       for (let i = 0; i < docs.length; i++) {
         const d = docs[i];
@@ -699,15 +703,22 @@ class WordPressDirectorySyncService {
         const orgLogo = (m.ovaem_org_logo?.[0] || '').trim();
 
         const platformManagedMatch = platformOwnedMap.get(slug) || platformOwnedMap.get(postId);
+        const existingDoc = existingEventMap.get(slug) || existingEventMap.get(postId) || null;
+        const expectedWpUrl = `${WORDPRESS_URL}/event/${slug}/`;
+
+        // Yield to Node event loop every 200 parsed items so live HTTP requests never stall
+        if (i > 0 && i % 200 === 0) {
+          await new Promise((r) => setImmediate(r));
+        }
 
         // Upsert operation
         if (platformManagedMatch) {
           // Platform/organizer-created or claimed event: NEVER overwrite status (draft/moderation),
           // rich description, gallery, promoVideoUrl, or organizer profile from WordPress meta.
-          // Only backfill wpPostId / wpUrl linkage if missing.
+          // Only backfill wpPostId / wpUrl linkage if actually missing or different.
           const linkFields = {};
           if (!platformManagedMatch.wpPostId && postId) linkFields.wpPostId = postId;
-          if (slug) linkFields.wpUrl = `${WORDPRESS_URL}/event/${slug}/`;
+          if (slug && platformManagedMatch.wpUrl !== expectedWpUrl) linkFields.wpUrl = expectedWpUrl;
           if (Object.keys(linkFields).length > 0) {
             bulkOps.push({
               updateOne: {
@@ -715,8 +726,24 @@ class WordPressDirectorySyncService {
                 update: { $set: linkFields }
               }
             });
+          } else {
+            unchangedCount++;
           }
         } else {
+          // Preserve existing dates if WordPress meta lacks timestamps (avoid rewriting new Date() every sync!)
+          const resolvedStartDate =
+            startTs && parseInt(startTs) > 0
+              ? startDate
+              : existingDoc?.startDate
+                ? new Date(existingDoc.startDate)
+                : startDate;
+          const resolvedEndDate =
+            endTs && parseInt(endTs) > 0
+              ? endDate
+              : existingDoc?.endDate
+                ? new Date(existingDoc.endDate)
+                : new Date(resolvedStartDate.getTime() + 86400000 * 2);
+
           // Unclaimed or new event: complete upsert (never overwrite an existing valid banner with empty string)
           const setFields = {
             title: rawTitle || 'Exhibition Event',
@@ -725,11 +752,11 @@ class WordPressDirectorySyncService {
             venue: loc.venue,
             city: loc.city,
             country: loc.country || 'India',
-            startDate,
-            endDate,
+            startDate: resolvedStartDate,
+            endDate: resolvedEndDate,
             categories: [category],
             wpPostId: postId,
-            wpUrl: `${WORDPRESS_URL}/event/${slug}/`,
+            wpUrl: expectedWpUrl,
             isClaimed: false,
             orgName:
               (orgName && !/^(verified organizer|visitexpo verified organizer|visitexpo organizer)$/i.test(orgName.trim())
@@ -751,6 +778,30 @@ class WordPressDirectorySyncService {
             // Clear mismatched legacy category-pool poster so auto-harvest fills the true WP featured image
             setFields.banner = '';
           }
+
+          // Skip MongoDB write if existing document already matches core fields (prevents 2,786 redundant Atlas M0 writes!)
+          if (!force && existingDoc) {
+            const sameTitle = (existingDoc.title || '') === setFields.title;
+            const sameVenue = (existingDoc.venue || '') === (setFields.venue || '');
+            const sameCity = (existingDoc.city || '') === (setFields.city || '');
+            const sameStatus = existingDoc.status === 'published';
+            const sameWpId = String(existingDoc.wpPostId || '') === postId;
+            const sameStart =
+              existingDoc.startDate &&
+              Math.abs(new Date(existingDoc.startDate).getTime() - resolvedStartDate.getTime()) < 60000;
+            const sameEnd =
+              existingDoc.endDate &&
+              Math.abs(new Date(existingDoc.endDate).getTime() - resolvedEndDate.getTime()) < 60000;
+            const sameBanner =
+              !Object.prototype.hasOwnProperty.call(setFields, 'banner') ||
+              (existingDoc.banner || '') === setFields.banner;
+
+            if (sameTitle && sameVenue && sameCity && sameStatus && sameWpId && sameStart && sameEnd && sameBanner) {
+              unchangedCount++;
+              continue;
+            }
+          }
+
           const setOnInsertFields = {
             isFreeEvent: true,
             paidTicketPrice: 0,
@@ -772,7 +823,7 @@ class WordPressDirectorySyncService {
         }
       }
 
-      console.log(`[WP-Sync] Executing ${bulkOps.length} bulk write operations in MongoDB...`);
+      console.log(`[WP-Sync] Executing ${bulkOps.length} changed/new bulk write operations in MongoDB (${unchangedCount} unchanged skipped)...`);
 
       // Execute bulkWrite in batches of 400 for optimal throughput & memory safety
       const BATCH_SIZE = 400;
@@ -789,12 +840,14 @@ class WordPressDirectorySyncService {
       const totalTimeMs = Date.now() - startTime;
       console.log(`[WP-Sync] Done! Processed ${bulkOps.length} events (Upserted: ${totalUpserted}, Modified: ${totalModified}, Skipped deleted: ${skippedCount}) in ${totalTimeMs}ms.`);
 
-      // Mark cache stale without wiping existing warm data, then refresh in background
-      memoryCache.timestamp = 0;
-      this.refreshCacheInBackground();
+      // Only refresh in-memory cache if DB records actually changed or cache is empty
+      if (totalUpserted > 0 || totalModified > 0 || !memoryCache.events || memoryCache.events.length === 0) {
+        memoryCache.timestamp = 0;
+        this.refreshCacheInBackground();
+      }
 
-      // Auto-harvest real WordPress featured images in the background for any new/unmapped events
-      if (missingImageCandidates.length > 0) {
+      // Only scrape WordPress pages for missing images on explicit manual force-sync (avoids 40 scrapes every cycle)
+      if (force && missingImageCandidates.length > 0) {
         void this.backfillMissingEventImages(missingImageCandidates);
       }
 

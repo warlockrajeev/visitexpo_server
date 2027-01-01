@@ -105,7 +105,7 @@ let dashboardCache = {
 };
 let dashboardInFlight = null;
 
-// Lean projection for moderation queues and event history endpoints
+// Lean projection for moderation queues and event history tables (excludes heavy detail blobs so lists load in <0.5s)
 const EVENT_MODERATION_SELECT = [
   'title',
   'slug',
@@ -116,13 +116,11 @@ const EVENT_MODERATION_SELECT = [
   'endDate',
   'timings',
   'banner',
-  'description',
   'orgName',
   'orgLogo',
   'orgEmail',
   'orgPhone',
   'orgWebsite',
-  'orgDesc',
   'category',
   'categories',
   'organizer',
@@ -136,10 +134,6 @@ const EVENT_MODERATION_SELECT = [
   'moderationArchived',
   'moderationArchivedAt',
   'status',
-  'seo',
-  'schedules',
-  'sponsorsList',
-  'faqsList',
   'contactShortcode',
   'updatedAt',
   'createdAt'

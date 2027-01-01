@@ -20,12 +20,14 @@ export class BaseRepository {
     return await this.model.findOne(filter).select(select).populate(populate);
   }
 
-  async find(filter = {}, populate = '', sort = {}, limit = 0, skip = 0) {
+  async find(filter = {}, populate = '', sort = {}, limit = 0, skip = 0, select = '', lean = false) {
     let query = this.model.find(filter);
+    if (select) query = query.select(select);
     if (populate) query = query.populate(populate);
     if (sort) query = query.sort(sort);
     if (skip) query = query.skip(skip);
     if (limit) query = query.limit(limit);
+    if (lean) query = query.lean();
     return await query;
   }
 
@@ -50,9 +52,11 @@ export class BaseRepository {
     const skip = (page - 1) * limit;
     const sort = options.sort || { createdAt: -1 };
     const populate = options.populate || '';
+    const select = options.select || '';
+    const lean = Boolean(options.lean);
 
     const [docs, total] = await Promise.all([
-      this.find(filter, populate, sort, limit, skip),
+      this.find(filter, populate, sort, limit, skip, select, lean),
       this.count(filter)
     ]);
 
