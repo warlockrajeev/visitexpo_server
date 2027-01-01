@@ -52,6 +52,18 @@ const app = express();
 // Enable trust proxy for production deployments behind reverse proxies (Render, Vercel, Cloudflare)
 app.set('trust proxy', 1);
 
+// 0. Immediately shed aggressive AI/SEO scraper traffic before CORS/body parsing/MongoDB
+const BLOCKED_BOT_UA_REGEX =
+  /(oai-searchbot|gptbot|chatgpt-user|claudebot|anthropic-ai|bytespider|ccbot|meta-externalagent|amazonbot|semrushbot|ahrefsbot|mj12bot|dotbot|petalbot)/i;
+
+app.use((req, res, next) => {
+  const ua = String(req.headers['user-agent'] || '');
+  if (ua && BLOCKED_BOT_UA_REGEX.test(ua)) {
+    return res.status(403).end();
+  }
+  next();
+});
+
 // 1. HTTP Security Headers
 app.use(
   helmet({

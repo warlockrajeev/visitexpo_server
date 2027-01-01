@@ -397,18 +397,26 @@ router.get('/deleted-organizers', async (req, res, next) => {
   }
 });
 
+let deletedEventsCache = { ts: 0, data: null };
+
 // List of deleted events (excluded from aggregations and frontend listings)
 router.get('/deleted-events', async (req, res, next) => {
   try {
+    const now = Date.now();
+    if (deletedEventsCache.data && now - deletedEventsCache.ts < 60 * 1000) {
+      return res.status(200).json({ success: true, data: deletedEventsCache.data });
+    }
     const deleted = await DeletedEvent.find().lean();
+    const mapped = (deleted || []).map(d => ({
+      eventId: d.eventId,
+      slug: d.slug,
+      title: d.title,
+      wpPostId: d.wpPostId
+    }));
+    deletedEventsCache = { ts: now, data: mapped };
     res.status(200).json({
       success: true,
-      data: (deleted || []).map(d => ({
-        eventId: d.eventId,
-        slug: d.slug,
-        title: d.title,
-        wpPostId: d.wpPostId
-      }))
+      data: mapped
     });
   } catch (error) {
     next(error);
