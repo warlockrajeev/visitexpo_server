@@ -36,6 +36,7 @@ const errorHandler = (err, req, res, next) => {
 
   res.status(statusCode).json({
     success: false,
+    code: err.code || undefined,
     error: responseMessage,
     registeredRole: err.registeredRole || undefined,
     // Provide stack trace in non-production mode

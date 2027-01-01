@@ -453,6 +453,17 @@ class AuthService {
       throw err;
     }
 
+    if (user.isSuspended || user.status === 'suspended') {
+      const err = new Error(
+        user.suspendReason
+          ? `Your account has been suspended: "${user.suspendReason}". Please contact support@visitexpo.in for assistance.`
+          : 'Your account has been suspended by an administrator. Please contact support@visitexpo.in for assistance.'
+      );
+      err.statusCode = 403;
+      err.code = 'ACCOUNT_SUSPENDED';
+      throw err;
+    }
+
     const tokenEntry = (user.refreshTokens || []).find((t) => t.token === token);
     const now = new Date();
 

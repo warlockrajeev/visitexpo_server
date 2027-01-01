@@ -238,6 +238,29 @@ export const protect = async (req, res, next) => {
       return next(err);
     }
 
+    // Live check in DB so suspended or deleted users are blocked immediately even with an active JWT
+    const liveUser = await User.findById(decoded.id)
+      .select('status isSuspended suspendReason')
+      .lean();
+
+    if (!liveUser) {
+      return res.status(401).json({
+        success: false,
+        code: 'ACCOUNT_NOT_FOUND',
+        error: 'Your account no longer exists. Please log in again.'
+      });
+    }
+
+    if (liveUser.isSuspended || liveUser.status === 'suspended') {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_SUSPENDED',
+        error: liveUser.suspendReason
+          ? `Your account has been suspended: "${liveUser.suspendReason}". Please contact support@visitexpo.in for assistance.`
+          : 'Your account has been suspended by an administrator. Please contact support@visitexpo.in for assistance.'
+      });
+    }
+
     req.user = {
       id: decoded.id,
       _id: decoded.id,

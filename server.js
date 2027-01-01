@@ -75,9 +75,9 @@ const server = app.listen(PORT, () => {
   // Follow up with exhibitors after four business days without a response
   setInterval(runExhibitorEnquiryReminders, 60 * 60 * 1000);
   setTimeout(runExhibitorEnquiryReminders, 15 * 1000);
-  // Check automated Daily / Weekly Google Drive database backups every 15 minutes
-  setInterval(runScheduledDatabaseBackups, 15 * 60 * 1000);
-  setTimeout(runScheduledDatabaseBackups, 2 * 60 * 1000);
+  // Check automated Daily / Weekly Google Drive database backups once per hour
+  // (No immediate boot run so daytime deploys/restarts never trigger heavy backups)
+  setInterval(runScheduledDatabaseBackups, 60 * 60 * 1000);
 });
 
 // Log unhandled promise rejections without crashing the live worker process on transient background errors

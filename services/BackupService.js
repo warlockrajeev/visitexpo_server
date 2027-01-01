@@ -250,43 +250,39 @@ export async function exportDatabaseToGzipBuffer({ includeActivityLogs = false, 
 
   await writeChunk(`{"meta":${JSON.stringify(headerMeta)},"collections":{`);
 
-  // Process in concurrent prefetch groups of 4 so MongoDB Atlas network latency overlaps
-  const CONCURRENCY = 4;
+  // Stream 1 collection at a time directly into gzip (zero large RAM buffering)
+  // and yield to the Node event loop every 50 docs so live API requests stay instant.
   let writtenCollections = 0;
 
-  for (let start = 0; start < userCollections.length; start += CONCURRENCY) {
-    const batchNames = userCollections.slice(start, start + CONCURRENCY);
-    emitProgress(batchNames.join(', '));
+  for (let i = 0; i < userCollections.length; i++) {
+    const name = userCollections[i];
+    emitProgress(name);
 
-    const batchResults = await Promise.all(
-      batchNames.map(async (name) => {
-        const docs = [];
-        const cursor = db.collection(name).find({}).batchSize(2000);
-        try {
-          for await (const doc of cursor) {
-            docs.push(doc);
-          }
-        } finally {
-          await cursor.close().catch(() => {});
+    if (writtenCollections > 0) await writeChunk(',');
+    await writeChunk(`${JSON.stringify(name)}:[`);
+
+    const cursor = db.collection(name).find({}).batchSize(500);
+    let colCount = 0;
+    try {
+      for await (const doc of cursor) {
+        if (colCount > 0) await writeChunk(',');
+        await writeChunk(JSON.stringify(doc));
+        colCount += 1;
+        documentsCount += 1;
+        if (colCount % 50 === 0) {
+          await new Promise((resolve) => setImmediate(resolve));
         }
-        return { name, docs };
-      })
-    );
-
-    for (const { name, docs } of batchResults) {
-      if (writtenCollections > 0) await writeChunk(',');
-      await writeChunk(`${JSON.stringify(name)}:[`);
-      for (let d = 0; d < docs.length; d++) {
-        if (d > 0) await writeChunk(',');
-        await writeChunk(JSON.stringify(docs[d]));
       }
-      await writeChunk(']');
-      writtenCollections += 1;
-      completedCollections += 1;
-      documentsCount += docs.length;
-      collectionStats.push({ name, count: docs.length });
-      emitProgress(name);
+    } finally {
+      await cursor.close().catch(() => {});
     }
+
+    await writeChunk(']');
+    writtenCollections += 1;
+    completedCollections += 1;
+    collectionStats.push({ name, count: colCount });
+    emitProgress(name);
+    await new Promise((resolve) => setImmediate(resolve));
   }
 
   await writeChunk('}}');
@@ -604,11 +600,24 @@ export async function checkAndRunScheduledBackups(triggerSource = 'auto_schedule
   const now = new Date();
   const nowIST = getISTParts(now);
   const ran = [];
+  const sixHoursAgo = new Date(now.getTime() - 6 * 60 * 60 * 1000);
 
-  // 1. Check Daily Backup
-  if (config.dailyEnabled && nowIST.hour >= Number(config.dailyHourIST ?? 2)) {
+  const hasRecentAttempt = async (backupType) => {
+    const recent = await BackupLog.findOne({
+      type: backupType,
+      startedAt: { $gte: sixHoursAgo }
+    })
+      .select('_id')
+      .lean();
+    return Boolean(recent);
+  };
+
+  // 1. Check Daily Backup — only inside the configured 2-hour window (prevents daytime restart spikes)
+  const dailyHour = Number(config.dailyHourIST ?? 2);
+  const inDailyWindow = nowIST.hour === dailyHour || nowIST.hour === (dailyHour + 1) % 24;
+  if (config.dailyEnabled && inDailyWindow) {
     const lastDailyIST = config.lastDailyBackupAt ? getISTParts(new Date(config.lastDailyBackupAt)) : null;
-    if (!lastDailyIST || lastDailyIST.dateKey !== nowIST.dateKey) {
+    if ((!lastDailyIST || lastDailyIST.dateKey !== nowIST.dateKey) && !(await hasRecentAttempt('daily'))) {
       try {
         const log = await runBackup({ type: 'daily', triggerSource });
         ran.push({ type: 'daily', id: log._id, fileName: log.fileName });
@@ -618,15 +627,17 @@ export async function checkAndRunScheduledBackups(triggerSource = 'auto_schedule
     }
   }
 
-  // 2. Check Weekly Backup
+  // 2. Check Weekly Backup — only on configured weekday inside the 2-hour window
+  const weeklyHour = Number(config.weeklyHourIST ?? 3);
+  const inWeeklyWindow = nowIST.hour === weeklyHour || nowIST.hour === (weeklyHour + 1) % 24;
   if (
     config.weeklyEnabled &&
     nowIST.dayOfWeek === Number(config.weeklyDayOfWeek ?? 0) &&
-    nowIST.hour >= Number(config.weeklyHourIST ?? 3)
+    inWeeklyWindow
   ) {
     const lastWeeklyMs = config.lastWeeklyBackupAt ? new Date(config.lastWeeklyBackupAt).getTime() : 0;
     const daysSinceLastWeekly = lastWeeklyMs ? (now.getTime() - lastWeeklyMs) / (1000 * 60 * 60 * 24) : Infinity;
-    if (daysSinceLastWeekly >= 6) {
+    if (daysSinceLastWeekly >= 6 && !(await hasRecentAttempt('weekly'))) {
       try {
         const log = await runBackup({ type: 'weekly', triggerSource });
         ran.push({ type: 'weekly', id: log._id, fileName: log.fileName });

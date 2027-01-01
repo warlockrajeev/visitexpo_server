@@ -3385,10 +3385,16 @@ router.put('/organizations/:id', async (req, res, next) => {
     }
 
     if (name) organization.name = name;
-    if (email) organization.contact.email = email;
-    if (phone) organization.contact.phone = phone;
-    if (address) organization.contact.address = address;
-    if (plan) organization.subscription.plan = plan;
+    if (email || phone || address) {
+      if (!organization.contact) organization.contact = {};
+      if (email) organization.contact.email = email;
+      if (phone) organization.contact.phone = phone;
+      if (address) organization.contact.address = address;
+    }
+    if (plan) {
+      if (!organization.subscription) organization.subscription = {};
+      organization.subscription.plan = plan;
+    }
 
     await organization.save();
 
