@@ -1471,8 +1471,9 @@ async function _computeDashboardAnalytics() {
     Sponsor.countDocuments(),
     Sponsor.find().sort({ createdAt: -1 }).limit(6).lean(),
     Organization.find()
+      .select('name contact address subscription teamMembers createdAt')
       .populate('teamMembers.user', 'name email phone')
-      .populate('subscription')
+      .populate('subscription', 'plan status')
       .sort({ createdAt: -1 })
       .limit(100)
       .lean(),
@@ -1481,9 +1482,14 @@ async function _computeDashboardAnalytics() {
       .sort({ createdAt: -1 })
       .limit(100)
       .lean(),
-    getAggregatedCategories().catch((catErr) => {
+    Promise.race([
+      getAggregatedCategories(),
+      new Promise((resolve) =>
+        setTimeout(() => resolve({ totalCategories: 11, totalEvents: 0, categories: [] }), 2500)
+      )
+    ]).catch((catErr) => {
       console.warn('Dashboard categories fetch warning:', catErr.message);
-      return { totalCategories: 11, totalEvents: 2660, categories: [] };
+      return { totalCategories: 11, totalEvents: 0, categories: [] };
     })
   ]);
 
@@ -5173,7 +5179,6 @@ export const ADMIN_PERMISSION_MODULES = [
     icon: 'Lock',
     permissions: [
       { id: 'subadmins.manage', label: 'Subadmins & Roles', description: 'Provision subadmins, assign permissions, suspend, and revoke access', sections: ['Subadmins & Roles'] },
-      { id: 'backups.manage', label: 'Database Backups', description: 'Run manual MongoDB backups, configure daily/weekly Google Drive schedules, and manage backup archives', sections: ['Database Backups'] },
       { id: 'settings.manage', label: 'CMS & Settings', description: 'Configure platform CMS parameters and maintenance mode', sections: ['CMS & Settings'] },
     ]
   }
@@ -5274,7 +5279,6 @@ export const ADMIN_ROLE_PRESETS = [
       'invoices.view',
       'tickets.manage',
       'contacts.manage',
-      'backups.manage',
       'settings.manage'
     ]
   }

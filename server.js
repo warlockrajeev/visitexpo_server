@@ -11,7 +11,6 @@ import CalendarService from './services/CalendarService.js';
 import WordPressDirectorySyncService from './services/WordPressDirectorySyncService.js';
 import { sendExhibitorEnquiryReminders } from './services/exhibitorEnquiryReminderService.js';
 import { warmVenuesCache } from './controllers/venueController.js';
-import { checkAndRunScheduledBackups } from './services/BackupService.js';
 
 const PORT = process.env.PORT || 5000;
 
@@ -44,14 +43,6 @@ const runExhibitorEnquiryReminders = async () => {
   }
 };
 
-const runScheduledDatabaseBackups = async () => {
-  try {
-    await checkAndRunScheduledBackups('auto_scheduler');
-  } catch (err) {
-    console.error('[BackupScheduler] Scheduled backup check error:', err.message);
-  }
-};
-
 // Start Server
 const server = app.listen(PORT, () => {
   console.log(`VisitExpo API Server running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
@@ -76,9 +67,6 @@ const server = app.listen(PORT, () => {
   // Follow up with exhibitors after four business days without a response
   setInterval(runExhibitorEnquiryReminders, 60 * 60 * 1000);
   setTimeout(runExhibitorEnquiryReminders, 90 * 1000);
-  // Check automated Daily / Weekly Google Drive database backups once per hour
-  // (No immediate boot run so daytime deploys/restarts never trigger heavy backups)
-  setInterval(runScheduledDatabaseBackups, 60 * 60 * 1000);
 });
 
 // Log unhandled promise rejections without crashing the live worker process on transient background errors

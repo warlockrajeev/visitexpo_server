@@ -127,9 +127,9 @@ function getCategoryFallback(category, title = '') {
   return pool[Math.abs(hash) % pool.length];
 }
 
-// Persistent disk snapshot + in-memory cache for instant cold starts & stale-while-revalidate
+// Persistent disk snapshot inside server/data (survives CloudLinux /tmp wipes across lsnode restarts!)
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const DISK_CACHE_PATH = path.join(os.tmpdir(), 'visitexpo-all-directory-cache.json');
+const DISK_CACHE_PATH = path.join(__wpSyncDirname, '../data/visitexpo-directory-cache.json');
 
 let memoryCache = {
   events: null,
@@ -931,7 +931,7 @@ class WordPressDirectorySyncService {
             $project: {
               title: 1,
               slug: 1,
-              description: { $substrCP: [{ $ifNull: ['$description', ''] }, 0, 300] },
+              description: { $substrCP: [{ $ifNull: ['$description', ''] }, 0, 140] },
               banner: 1,
               venue: 1,
               address: 1,

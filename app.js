@@ -42,7 +42,6 @@ import eventRequestRoutes from './routes/eventRequestRoutes.js';
 import followRoutes from './routes/followRoutes.js';
 import activityRoutes from './routes/activityRoutes.js';
 import exploreVenueRoutes from './routes/exploreVenueRoutes.js';
-import backupRoutes from './routes/backupRoutes.js';
 
 // Import Error Middleware
 import errorHandler from './middlewares/errorHandler.js';
@@ -140,7 +139,6 @@ app.use('/api/leads', leadRoutes);
 app.use('/api/tickets', ticketRoutes);
 app.use('/api/orders', orderRoutes);
 app.use('/api/campaigns', campaignRoutes);
-app.use('/api/admin/backups', backupRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/wordpress', wordpressRoutes);
 app.use('/api/upload', uploadRoutes);
