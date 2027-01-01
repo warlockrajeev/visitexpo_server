@@ -7,6 +7,7 @@ import express from 'express';
 import Category from '../models/Category.js';
 import Event from '../models/Event.js';
 import { WP_CATEGORY_TREE, WP_CATEGORY_SLUG_MAP } from '../utils/wpTaxonomies.js';
+import { protect, authorize, requirePermission } from '../middlewares/auth.js';
 
 const router = express.Router();
 
@@ -290,7 +291,7 @@ router.get('/', async (req, res) => {
  * @desc Create a new custom category
  * @route POST /api/categories
  */
-router.post('/', async (req, res) => {
+router.post('/', protect, authorize('super_admin', 'sub_admin', 'admin'), requirePermission('categories.manage'), async (req, res) => {
   try {
     const { name, subSectors, description, scope } = req.body;
     const trimmed = (name || '').trim();
@@ -337,7 +338,7 @@ router.post('/', async (req, res) => {
  * @desc Update an existing category (name, scope, description, subSectors, topHubs, color)
  * @route PUT /api/categories/:identifier
  */
-router.put('/:identifier', async (req, res) => {
+router.put('/:identifier', protect, authorize('super_admin', 'sub_admin', 'admin'), requirePermission('categories.manage'), async (req, res) => {
   try {
     const rawIdentifier = decodeURIComponent(String(req.params.identifier || '')).trim();
     if (!rawIdentifier) {
@@ -490,7 +491,7 @@ router.put('/:identifier', async (req, res) => {
  * @desc Delete a custom category (Admin action)
  * @route DELETE /api/categories/:identifier
  */
-router.delete('/:identifier', async (req, res) => {
+router.delete('/:identifier', protect, authorize('super_admin', 'sub_admin', 'admin'), requirePermission('categories.manage'), async (req, res) => {
   try {
     const { identifier } = req.params;
     if (!identifier) {

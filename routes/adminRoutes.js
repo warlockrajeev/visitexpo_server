@@ -35,7 +35,7 @@ import UserActivity from '../models/UserActivity.js';
 import { syncHistoricalActivitiesToMonitor } from '../utils/activityLogger.js';
 import { verifyPromotionSMTP } from '../services/promotionEmailService.js';
 import mongoose from 'mongoose';
-import { protect, authorize } from '../middlewares/auth.js';
+import { protect, authorize, requirePermission } from '../middlewares/auth.js';
 import { deleteUserAndAllPlatformData } from '../services/userDeletionService.js';
 import {
   sendEmail,
@@ -2091,6 +2091,38 @@ router.post('/sponsors', async (req, res, next) => {
     res.status(201).json({
       success: true,
       message: 'Sponsor partner registered successfully',
+      data: sponsor
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// @desc    Update an existing sponsor
+// @route   PUT /api/admin/sponsors/:id
+router.put('/sponsors/:id', async (req, res, next) => {
+  try {
+    const { name, logo, website, tier, isExhibitor, boothDetails, contactPerson, eventTitle, eventId } = req.body;
+    const sponsor = await Sponsor.findById(req.params.id);
+    if (!sponsor) {
+      return res.status(404).json({ success: false, error: 'Sponsor record not found' });
+    }
+
+    if (name !== undefined && String(name).trim()) sponsor.name = String(name).trim();
+    if (logo !== undefined) sponsor.logo = String(logo).trim() || sponsor.logo;
+    if (website !== undefined) sponsor.website = String(website).trim();
+    if (tier !== undefined) sponsor.tier = tier;
+    if (isExhibitor !== undefined) sponsor.isExhibitor = Boolean(isExhibitor);
+    if (boothDetails !== undefined) sponsor.boothDetails = boothDetails;
+    if (contactPerson !== undefined) sponsor.contactPerson = contactPerson;
+    if (eventTitle !== undefined) sponsor.eventTitle = String(eventTitle).trim();
+    if (eventId !== undefined) sponsor.eventId = String(eventId).trim();
+
+    await sponsor.save();
+
+    res.status(200).json({
+      success: true,
+      message: 'Sponsor partner updated successfully',
       data: sponsor
     });
   } catch (error) {
@@ -4492,7 +4524,7 @@ router.get('/events/:id', async (req, res, next) => {
 
 // @desc    Admin edit event & real-time sync changes to WordPress
 // @route   PUT /api/admin/events/:id
-router.put('/events/:id', async (req, res, next) => {
+router.put('/events/:id', requirePermission('events.write', 'moderation.write'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const updates = req.body || {};
@@ -4604,7 +4636,7 @@ router.put('/events/:id', async (req, res, next) => {
 
 // @desc    Toggle public visibility of organiser details on user-facing event pages (hidden by default)
 // @route   PUT /api/admin/events/:id/organizer-visibility
-router.put('/events/:id/organizer-visibility', async (req, res, next) => {
+router.put('/events/:id/organizer-visibility', requirePermission('events.write', 'moderation.write'), async (req, res, next) => {
   try {
     const { id } = req.params;
     let event = null;
@@ -4651,7 +4683,7 @@ router.put('/events/:id/organizer-visibility', async (req, res, next) => {
 
 // @desc    Manually force-sync single event to WordPress
 // @route   POST /api/admin/events/:id/sync-wp
-router.post('/events/:id/sync-wp', async (req, res, next) => {
+router.post('/events/:id/sync-wp', requirePermission('events.write', 'moderation.write'), async (req, res, next) => {
   try {
     const { id } = req.params;
     let event = null;
@@ -4735,7 +4767,7 @@ router.get('/event-history', async (req, res, next) => {
 
 // @desc    Approve or Reject Event Onboarding Submission
 // @route   PUT /api/admin/events/:id/status
-router.put('/events/:id/status', async (req, res, next) => {
+router.put('/events/:id/status', requirePermission('moderation.write', 'events.write'), async (req, res, next) => {
   try {
     const { action, rejectionReason } = req.body; // 'approve' or 'reject'
     if (action === 'reject' && (typeof rejectionReason !== 'string' || !rejectionReason.trim())) {
@@ -4781,7 +4813,7 @@ router.put('/events/:id/status', async (req, res, next) => {
 
 // @desc    Bulk Approve or Reject Event Onboarding Submissions
 // @route   POST /api/admin/events/bulk-status
-router.post('/events/bulk-status', async (req, res, next) => {
+router.post('/events/bulk-status', requirePermission('moderation.write', 'events.write'), async (req, res, next) => {
   try {
     const { eventIds, action, rejectionReason } = req.body; // 'approve' or 'reject'
     if (!Array.isArray(eventIds) || eventIds.length === 0) {
@@ -4848,7 +4880,7 @@ router.post('/events/bulk-status', async (req, res, next) => {
 
 // @desc    Bulk Archive or Restore Event Onboarding Submissions
 // @route   POST /api/admin/events/bulk-archive
-router.post('/events/bulk-archive', async (req, res, next) => {
+router.post('/events/bulk-archive', requirePermission('moderation.write', 'events.write'), async (req, res, next) => {
   try {
     const { eventIds, archived = true } = req.body;
     if (!Array.isArray(eventIds) || eventIds.length === 0) {
@@ -4880,7 +4912,7 @@ router.post('/events/bulk-archive', async (req, res, next) => {
 
 // @desc    Permanently delete an event across MongoDB, WordPress directory, and Category breakdowns
 // @route   DELETE /api/admin/events/:id
-router.delete('/events/:id', async (req, res, next) => {
+router.delete('/events/:id', requirePermission('events.delete', 'moderation.delete'), async (req, res, next) => {
   try {
     const targetId = req.params.id;
     const { slug, title, wpPostId, reason } = req.body || {};
@@ -5084,61 +5116,64 @@ export const ADMIN_PERMISSION_MODULES = [
     category: 'Core & Moderation',
     icon: 'ShieldCheck',
     permissions: [
-      { id: 'dashboard.view', label: 'Dashboard & Metrics', description: 'View high-level platform health, revenue metrics, and KPIs' },
-      { id: 'moderation.view', label: 'View Moderation Queue', description: 'Inspect pending organizer and exhibitor onboarding applications' },
-      { id: 'moderation.manage', label: 'Approve & Reject Moderation', description: 'Approve, reject, or assign booth numbers to applicants' },
+      { id: 'dashboard.view', label: 'Overview (Dashboard & Metrics)', description: 'View high-level platform health, revenue metrics, and KPIs', sections: ['Overview'] },
+      { id: 'moderation.view', label: 'Approval System (Moderation)', description: 'Inspect pending events, claims, organiser and exhibitor onboarding applications', sections: ['Approval System'] },
+      { id: 'moderation.manage', label: 'Approval System (Moderation)', description: 'Approve, reject, edit pending submissions, or assign booth numbers', sections: ['Approval System'] },
     ]
   },
   {
     category: 'Events & Content',
     icon: 'Calendar',
     permissions: [
-      { id: 'events.view', label: 'View Events Directory', description: 'View all organizer events, dates, and sync status' },
-      { id: 'events.manage', label: 'Manage Events', description: 'Create, edit, delete events and push updates to WordPress' },
-      { id: 'categories.view', label: 'View Categories', description: 'Inspect category taxonomies and subsectors' },
-      { id: 'categories.manage', label: 'Manage Categories', description: 'Create and edit event category groupings and tags' },
-      { id: 'sponsors.manage', label: 'Manage Sponsors & Partners', description: 'Add, edit, and organize tier sponsor showcases' },
-      { id: 'faqs.manage', label: 'Manage FAQs', description: 'Create, edit, and reorder public FAQs' },
-      { id: 'reviews.manage', label: 'Moderate Reviews', description: 'Approve, moderate, or remove public visitor & exhibitor reviews' },
+      { id: 'events.view', label: 'Events Management', description: 'View events, postponed dates, expo reports, and banner spotlight requests', sections: ['Events Management', 'Postponed & Dates', 'Expo Reports', 'Banner Spotlight'] },
+      { id: 'events.manage', label: 'Events Management', description: 'Create, edit, delete events, postpone dates, manage banners, and sync to WordPress', sections: ['Events Management', 'Postponed & Dates', 'Expo Reports', 'Banner Spotlight'] },
+      { id: 'event_reports.manage', label: 'Event Reports', description: 'Review visitor/exhibitor event issue reports, reply to reporters, and mark issues fixed', sections: ['Event Reports'] },
+      { id: 'categories.view', label: 'Event Categories', description: 'Inspect category taxonomies and subsectors', sections: ['Event Categories'] },
+      { id: 'categories.manage', label: 'Event Categories', description: 'Create, edit, and delete event categories and groupings', sections: ['Event Categories'] },
+      { id: 'sponsors.manage', label: 'Our Sponsors', description: 'Add, edit, and delete partner sponsors and tier showcases', sections: ['Our Sponsors'] },
+      { id: 'faqs.manage', label: 'FAQ Management', description: 'Create, edit, publish/hide, and delete public FAQs', sections: ['FAQ Management'] },
+      { id: 'reviews.manage', label: 'Reviews Moderation', description: 'Approve, feature, reject, or delete public visitor & exhibitor reviews', sections: ['Reviews Moderation'] },
     ]
   },
   {
     category: 'Directory & User Entities',
     icon: 'Users',
     permissions: [
-      { id: 'organizers.view', label: 'View Organizers', description: 'Browse registered expo organizers and their events' },
-      { id: 'organizers.manage', label: 'Manage Organizers', description: 'Edit organizer profiles and manage status' },
-      { id: 'chat_organizers.view', label: 'View Live Chat Organizers', description: 'Inspect organizer live chat availability, metrics, and inquiry counts' },
-      { id: 'chat_organizers.manage', label: 'Manage Live Chat Organizers', description: 'Toggle live chat status, inspect visitor messages, and modify greetings' },
-      { id: 'exhibitors.view', label: 'View Exhibitors', description: 'Browse exhibitors, booths, and stalls' },
-      { id: 'exhibitors.manage', label: 'Manage Exhibitors', description: 'Update booth allocation and exhibitor status' },
-      { id: 'venues.manage', label: 'Review Venue Reports', description: 'Review visitor-submitted venue information corrections' },
-      { id: 'visitors.view', label: 'View Visitors', description: 'View attendee passholders and registration lists' },
-      { id: 'attendees.view', label: 'View Followers & Attendees', description: 'Browse event bookmarks and followers' },
-      { id: 'users.view', label: 'View Platform Users', description: 'Search and inspect user dossiers across all roles' },
-      { id: 'users.manage', label: 'Manage Platform Users', description: 'Edit user metadata, suspend/reactivate, and delete users' },
-      { id: 'activity.view', label: 'Activity Monitor', description: 'Inspect live user page visits, event clicks, interests, and form submissions' },
-      { id: 'rapid_creation.access', label: 'Rapid Creation Tools', description: 'Use 1-click test user generator and impersonation tools' },
+      { id: 'organizers.view', label: 'Organisers & Featured', description: 'Browse registered expo organisers and homepage featured organisers', sections: ['Organisers', 'Featured Organisers'] },
+      { id: 'organizers.manage', label: 'Organisers & Featured', description: 'Approve/edit featured organisers and delete organiser profiles', sections: ['Organisers', 'Featured Organisers'] },
+      { id: 'organizations.view', label: 'Organizations', description: 'Browse platform organizations and their subscriptions', sections: ['Organizations'] },
+      { id: 'organizations.manage', label: 'Organizations', description: 'Edit and delete business tenant organizations', sections: ['Organizations'] },
+      { id: 'chat_organizers.view', label: 'Organiser Chat & Support', description: 'Inspect live chat organisers and organiser support chat threads', sections: ['Live Chat Organisers', 'Organiser Support Chat'] },
+      { id: 'chat_organizers.manage', label: 'Organiser Chat & Support', description: 'Toggle live chat status, configure greetings, and reply in organiser support chat', sections: ['Live Chat Organisers', 'Organiser Support Chat'] },
+      { id: 'exhibitors.view', label: 'Exhibitors', description: 'Browse exhibitors, booths, and stalls', sections: ['Exhibitors'] },
+      { id: 'exhibitors.manage', label: 'Exhibitors', description: 'Approve/reject exhibitors, edit booth allocations, and remove exhibitors', sections: ['Exhibitors'] },
+      { id: 'venues.manage', label: 'Venues & Venue Reports', description: 'Manage venue profiles, landing explore venues, and visitor venue reports', sections: ['Venues Directory', 'Venue Reports'] },
+      { id: 'visitors.view', label: 'Visitors & Pass Requests', description: 'View, approve/check-in, or remove visitor pass registrations', sections: ['Visitors & Pass Requests'] },
+      { id: 'attendees.view', label: 'Attendees & Followers', description: 'Browse interested attendees, followers, broadcast alerts, or remove records', sections: ['Attendees & Followers'] },
+      { id: 'users.view', label: 'User Management', description: 'Search and inspect user dossiers across all roles', sections: ['User Management'] },
+      { id: 'users.manage', label: 'User Management', description: 'Edit user metadata, suspend/reactivate, and delete user accounts', sections: ['User Management'] },
+      { id: 'activity.view', label: 'Activity Monitor', description: 'Inspect live user page visits, clicks, sync history, or remove entries', sections: ['Activity Monitor'] },
+      { id: 'rapid_creation.access', label: 'Rapid Creation', description: 'Generate dummy users/followers, impersonate accounts, or clear dummy data', sections: ['Rapid Creation'] },
     ]
   },
   {
     category: 'Finance, Billing & Communications',
     icon: 'CreditCard',
     permissions: [
-      { id: 'plans.manage', label: 'Manage Pricing Plans', description: 'Configure organizer pricing tiers, feature limits, and growth top-ups' },
-      { id: 'subscriptions.view', label: 'View Subscriptions', description: 'Inspect active SaaS subscription tiers and recurring billing' },
-      { id: 'subscriptions.manage', label: 'Manage Subscriptions', description: 'Upgrade, cancel, or manually provision plan tiers' },
-      { id: 'invoices.view', label: 'View Invoices & Sales', description: 'Inspect GST tax invoices and payment receipts' },
-      { id: 'tickets.manage', label: 'Support Tickets', description: 'Respond to and close customer support tickets' },
-      { id: 'contacts.manage', label: 'Contact Inquiries', description: 'View and reply to public contact form submissions' },
+      { id: 'plans.manage', label: 'Plans Management', description: 'Configure organiser pricing tiers, assign plans, or revert subscriptions', sections: ['Plans Management'] },
+      { id: 'subscriptions.view', label: 'Subscriptions & Email Promotions', description: 'Inspect active SaaS subscriptions and organiser email promotion campaigns', sections: ['Subscriptions', 'Email Promotions'] },
+      { id: 'subscriptions.manage', label: 'Subscriptions & Email Promotions', description: 'Manage SaaS subscription tiers and email promotion reports', sections: ['Subscriptions', 'Email Promotions'] },
+      { id: 'invoices.view', label: 'Invoices & Sales', description: 'Inspect GST tax invoices and payment receipts', sections: ['Invoices & Sales'] },
+      { id: 'tickets.manage', label: 'Support Tickets', description: 'Respond to, update priority/status, and resolve support tickets', sections: ['Support Tickets'] },
+      { id: 'contacts.manage', label: 'Inquiries & Requests', description: 'Manage contact inquiries, booth requests, and speaker/VIP travel requests', sections: ['Contact Inquiries', 'Booth Requests', 'Speaker & VIP Requests'] },
     ]
   },
   {
     category: 'Administration & Security',
     icon: 'Lock',
     permissions: [
-      { id: 'subadmins.manage', label: 'Manage Subadmins & Roles', description: 'Provision new subadmins, assign permissions, and revoke access' },
-      { id: 'settings.manage', label: 'CMS & Global Settings', description: 'Configure SEO metadata, system toggles, and platform branding' },
+      { id: 'subadmins.manage', label: 'Subadmins & Roles', description: 'Provision subadmins, assign permissions, suspend, and revoke access', sections: ['Subadmins & Roles'] },
+      { id: 'settings.manage', label: 'CMS & Settings', description: 'Configure platform CMS parameters, maintenance mode, and backups', sections: ['CMS & Settings'] },
     ]
   }
 ];
@@ -5154,6 +5189,7 @@ export const ADMIN_ROLE_PRESETS = [
       'dashboard.view',
       'events.view',
       'events.manage',
+      'event_reports.manage',
       'categories.view',
       'categories.manage',
       'organizers.view',
@@ -5178,6 +5214,7 @@ export const ADMIN_ROLE_PRESETS = [
       'dashboard.view',
       'moderation.view',
       'moderation.manage',
+      'event_reports.manage',
       'reviews.manage',
       'faqs.manage',
       'contacts.manage'
@@ -5210,10 +5247,13 @@ export const ADMIN_ROLE_PRESETS = [
       'moderation.manage',
       'events.view',
       'events.manage',
+      'event_reports.manage',
       'categories.view',
       'categories.manage',
       'organizers.view',
       'organizers.manage',
+      'organizations.view',
+      'organizations.manage',
       'chat_organizers.view',
       'chat_organizers.manage',
       'exhibitors.view',
@@ -7166,7 +7206,7 @@ router.get('/postponed-events', async (req, res, next) => {
 
 // @desc    Postpone event (set specific new date or To Be Announced) or restore normal schedule
 // @route   PUT /api/admin/events/:id/postpone
-router.put('/events/:id/postpone', async (req, res, next) => {
+router.put('/events/:id/postpone', requirePermission('events.manage'), async (req, res, next) => {
   try {
     const { mode, newStartDate, newEndDate, reason, restoreOriginalDates } = req.body || {};
     const actionMode = String(mode || '').toLowerCase().trim();

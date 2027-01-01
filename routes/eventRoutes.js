@@ -1465,9 +1465,10 @@ router.get('/:slug/chat/status', async (req, res, next) => {
 // ==========================================
 
 // Create a new event
-router.post('/', protect, authorize('super_admin', 'organizer', 'event_manager'), async (req, res, next) => {
+router.post('/', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer', 'event_manager'), async (req, res, next) => {
   try {
-    if (req.user.role !== 'super_admin' && !req.user.organization) {
+    const isAdminActor = ['super_admin', 'sub_admin', 'subadmin', 'admin'].includes(String(req.user.role || '').toLowerCase());
+    if (!isAdminActor && !req.user.organization) {
       return res.status(400).json({ success: false, error: 'User does not belong to any organization' });
     }
 
@@ -1475,8 +1476,6 @@ router.post('/', protect, authorize('super_admin', 'organizer', 'event_manager')
     if (priceError) {
       return res.status(400).json({ success: false, error: priceError });
     }
-
-    const isAdminActor = ['super_admin', 'admin'].includes(String(req.user.role || '').toLowerCase());
 
     const normalizedPayload =
       req.body.ticketingMode !== undefined ||
@@ -1563,14 +1562,14 @@ router.post('/', protect, authorize('super_admin', 'organizer', 'event_manager')
 });
 
 // Update event
-router.put('/:id', protect, authorize('super_admin', 'organizer', 'event_manager'), async (req, res, next) => {
+router.put('/:id', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer', 'event_manager'), async (req, res, next) => {
   try {
     const priceError = await validateTicketPriceForPlan(req.user.id, req.user.role, req.user.organization, req.body);
     if (priceError) {
       return res.status(400).json({ success: false, error: priceError });
     }
 
-    const isAdminActor = ['super_admin', 'admin'].includes(String(req.user.role || '').toLowerCase());
+    const isAdminActor = ['super_admin', 'sub_admin', 'subadmin', 'admin'].includes(String(req.user.role || '').toLowerCase());
 
     const normalizedPayload =
       req.body.ticketingMode !== undefined ||
@@ -1634,10 +1633,10 @@ router.put('/:id', protect, authorize('super_admin', 'organizer', 'event_manager
 });
 
 // Delete event
-router.delete('/:id', protect, authorize('super_admin', 'organizer', 'event_manager'), async (req, res, next) => {
+router.delete('/:id', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer', 'event_manager'), async (req, res, next) => {
   try {
     const targetId = req.params.id;
-    const isSuperAdmin = req.user.role === 'super_admin';
+    const isAdminCaller = ['super_admin', 'sub_admin', 'subadmin', 'admin'].includes(String(req.user.role || '').toLowerCase());
     const callerOrg = req.user.organization?._id || req.user.organization;
     const callerId = req.user.id;
 
@@ -1660,7 +1659,7 @@ router.delete('/:id', protect, authorize('super_admin', 'organizer', 'event_mana
       const eventOrgEmail = (event.organizerEmail || event.orgEmail || '').toLowerCase().trim();
 
       const isOwner =
-        isSuperAdmin ||
+        isAdminCaller ||
         (event.organizer && callerOrg && String(event.organizer) === String(callerOrg)) ||
         (event.organizer && callerId && String(event.organizer) === String(callerId)) ||
         (event.claimedBy && callerId && String(event.claimedBy) === String(callerId)) ||
@@ -1671,7 +1670,6 @@ router.delete('/:id', protect, authorize('super_admin', 'organizer', 'event_mana
         return res.status(403).json({ success: false, error: 'Unauthorized to delete this event' });
       }
 
-      const isAdminCaller = ['super_admin', 'admin'].includes(String(req.user.role || '').toLowerCase());
       const isClaimedEvent = Boolean(
         event.isClaimed ||
         event.claimedBy ||

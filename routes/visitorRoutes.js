@@ -900,7 +900,7 @@ router.get('/my-passes', protect, async (req, res, next) => {
 
 // @desc    Get visitor statistics (Super Admin & Organizers)
 // @route   GET /api/visitors/stats
-router.get('/stats', protect, authorize('super_admin', 'organizer', 'event_manager'), async (req, res, next) => {
+router.get('/stats', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer', 'event_manager'), async (req, res, next) => {
   try {
     const { eventId } = req.query;
     const query = {};
@@ -1055,7 +1055,7 @@ router.get('/stats', protect, authorize('super_admin', 'organizer', 'event_manag
 });
 
 // Get visitors list for organizer dashboard
-router.get('/', protect, authorize('super_admin', 'organizer', 'event_manager', 'sales_team', 'support'), async (req, res, next) => {
+router.get('/', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer', 'event_manager', 'sales_team', 'support'), async (req, res, next) => {
   try {
     const { eventId, page, limit, search, status, checkInStatus } = req.query;
     
@@ -1168,7 +1168,7 @@ router.get('/', protect, authorize('super_admin', 'organizer', 'event_manager', 
 });
 
 // Register Event Check-in
-router.post('/checkin', protect, authorize('super_admin', 'organizer', 'event_manager', 'support'), async (req, res, next) => {
+router.post('/checkin', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer', 'event_manager', 'support'), async (req, res, next) => {
   try {
     const { qrCode, eventId } = req.body;
     let badgeToken = typeof qrCode === 'string' ? qrCode.trim() : '';
@@ -1393,7 +1393,7 @@ router.delete('/clear-seed', protect, authorize('super_admin', 'organizer'), asy
 });
 
 // Update visitor registration status or check-in status
-router.put('/:id/status', protect, authorize('super_admin', 'organizer'), async (req, res, next) => {
+router.put('/:id/status', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer'), async (req, res, next) => {
   try {
     const registrationStatus = req.body.registrationStatus || req.body.status;
     const { checkInStatus } = req.body;
@@ -1463,7 +1463,7 @@ router.put('/:id/status', protect, authorize('super_admin', 'organizer'), async 
 });
 
 // Delete individual visitor
-router.delete('/:id', protect, authorize('super_admin', 'organizer'), async (req, res, next) => {
+router.delete('/:id', protect, authorize('super_admin', 'sub_admin', 'admin', 'organizer'), async (req, res, next) => {
   try {
     const visitor = await Visitor.findById(req.params.id);
     if (!visitor) {

@@ -149,7 +149,7 @@ router.post('/', protect, async (req, res, next) => {
       subType: 'event_report',
       priority: 'urgent',
       url: '/event-reports',
-      permission: 'events.view',
+      permission: 'event_reports.read',
       metadata: {
         reportId: String(report._id),
         eventTitle: report.eventTitle,
@@ -261,7 +261,7 @@ router.post('/:id/reply', protect, async (req, res, next) => {
       subType: 'event_report_reply',
       priority: 'high',
       url: '/event-reports',
-      permission: 'events.view',
+      permission: 'event_reports.read',
       metadata: {
         reportId: String(report._id),
         eventTitle: report.eventTitle,
@@ -320,7 +320,7 @@ router.patch('/:id/read', protect, async (req, res, next) => {
 
 // @desc    Get all event reports with full hydrated user profile details & status counts
 // @route   GET /api/event-reports/admin/all
-router.get('/admin/all', protect, requirePermission('events.view'), async (req, res, next) => {
+router.get('/admin/all', protect, requirePermission('event_reports.read'), async (req, res, next) => {
   try {
     const { status, search = '' } = req.query;
     const filter = {};
@@ -438,7 +438,7 @@ router.get('/admin/all', protect, requirePermission('events.view'), async (req, 
 
 // @desc    Admin updates report status / notes / optional resolution message (notifies user when resolved)
 // @route   PATCH /api/event-reports/admin/:id
-router.patch('/admin/:id', protect, requirePermission('events.view'), async (req, res, next) => {
+router.patch('/admin/:id', protect, requirePermission('event_reports.write'), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ success: false, error: 'Invalid report ID.' });
@@ -541,7 +541,7 @@ router.patch('/admin/:id', protect, requirePermission('events.view'), async (req
 
 // @desc    Admin sends a direct reply to a reported issue (visible to user in their dashboard)
 // @route   POST /api/event-reports/admin/:id/reply
-router.post('/admin/:id/reply', protect, requirePermission('events.view'), async (req, res, next) => {
+router.post('/admin/:id/reply', protect, requirePermission('event_reports.write'), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ success: false, error: 'Invalid report ID.' });
@@ -619,7 +619,7 @@ router.post('/admin/:id/reply', protect, requirePermission('events.view'), async
 
 // @desc    Admin marks user follow-up replies on a report as read
 // @route   PATCH /api/event-reports/admin/:id/read
-router.patch('/admin/:id/read', protect, requirePermission('events.view'), async (req, res, next) => {
+router.patch('/admin/:id/read', protect, requirePermission('event_reports.read'), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ success: false, error: 'Invalid report ID.' });

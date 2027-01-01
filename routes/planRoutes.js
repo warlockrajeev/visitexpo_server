@@ -10,7 +10,7 @@ import Subscription from '../models/Subscription.js';
 import Organization from '../models/Organization.js';
 import User from '../models/User.js';
 import { isCorporateEmail, isUserCorporateEmail } from '../utils/emailValidator.js';
-import { protect, authorize } from '../middlewares/auth.js';
+import { protect, authorize, requirePermission } from '../middlewares/auth.js';
 
 const router = express.Router();
 
@@ -789,7 +789,7 @@ router.post('/inquire', async (req, res, next) => {
 
 // @desc    Admin: Get all plans (including inactive) + stats
 // @route   GET /api/plans/admin/all
-router.get('/admin/all', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.get('/admin/all', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     await seedDefaultPlansIfEmpty();
 
@@ -818,7 +818,7 @@ router.get('/admin/all', protect, authorize('super_admin', 'sub_admin', 'subadmi
 
 // @desc    Admin: Create new custom plan tier
 // @route   POST /api/plans/admin
-router.post('/admin', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.post('/admin', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { planId, name, tagline, description, badge, badgeColor, pricing, highlights, features, comparisonDetails, growthServices, isActive, isPopular, sortOrder } = req.body;
 
@@ -860,7 +860,7 @@ router.post('/admin', protect, authorize('super_admin', 'sub_admin', 'subadmin',
 
 // @desc    Admin: Update existing plan
 // @route   PUT /api/plans/admin/:id
-router.put('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.put('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const updates = req.body;
@@ -928,7 +928,7 @@ router.put('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'subadmi
 
 // @desc    Admin: Toggle active status or delete custom plan
 // @route   DELETE /api/plans/admin/:id
-router.delete('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.delete('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const plan = await Plan.findById(id);
@@ -960,7 +960,7 @@ router.delete('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'suba
 
 // @desc    Admin: Reset / Re-seed official default plans
 // @route   POST /api/plans/admin/seed-defaults
-router.post('/admin/seed-defaults', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.post('/admin/seed-defaults', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     for (const planData of DEFAULT_OFFICIAL_PLANS) {
       await Plan.findOneAndUpdate(
@@ -984,7 +984,7 @@ router.post('/admin/seed-defaults', protect, authorize('super_admin', 'sub_admin
 
 // @desc    Admin: Get all organizer plan inquiries & top-up requests
 // @route   GET /api/plans/admin/inquiries
-router.get('/admin/inquiries', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.get('/admin/inquiries', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { status, planId, page = 1, limit = 50 } = req.query;
     const query = {};
@@ -1018,7 +1018,7 @@ router.get('/admin/inquiries', protect, authorize('super_admin', 'sub_admin', 's
 
 // @desc    Admin: Update plan inquiry status or add admin notes
 // @route   PATCH /api/plans/admin/inquiries/:id
-router.patch('/admin/inquiries/:id', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.patch('/admin/inquiries/:id', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { id } = req.params;
     const { status, adminNotes } = req.body;
@@ -1048,7 +1048,7 @@ router.patch('/admin/inquiries/:id', protect, authorize('super_admin', 'sub_admi
 
 // @desc    Admin: Search users for plan assignment
 // @route   GET /api/plans/admin/users
-router.get('/admin/users', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.get('/admin/users', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { q, role, page = 1, limit = 50 } = req.query;
     const filter = {};
@@ -1085,7 +1085,7 @@ router.get('/admin/users', protect, authorize('super_admin', 'sub_admin', 'subad
 
 // @desc    Admin: Assign plan to any user with optional no-charge general mail waiver
 // @route   POST /api/plans/admin/assign-plan
-router.post('/admin/assign-plan', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.post('/admin/assign-plan', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const {
       userId,
@@ -1281,7 +1281,7 @@ router.post('/admin/assign-plan', protect, authorize('super_admin', 'sub_admin',
 
 // @desc    Admin: Remove plan / growth add-on from user or revert to Free plan
 // @route   POST /api/plans/admin/remove-plan
-router.post('/admin/remove-plan', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.post('/admin/remove-plan', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { userId, userIds, subscriptionId, planType = 'base', adminNotes = '' } = req.body;
 
@@ -1564,7 +1564,7 @@ router.post('/admin/remove-plan', protect, authorize('super_admin', 'sub_admin',
 
 // @desc    Admin: Toggle global "No charge for general mail" on Free Organizer Plan
 // @route   POST /api/plans/admin/toggle-general-mail-charge
-router.post('/admin/toggle-general-mail-charge', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.post('/admin/toggle-general-mail-charge', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const noCharge = req.body.noCharge !== undefined 
       ? !!req.body.noCharge 
@@ -1595,7 +1595,7 @@ router.post('/admin/toggle-general-mail-charge', protect, authorize('super_admin
 
 // @desc    Admin: List all assigned organizer subscriptions
 // @route   GET /api/plans/admin/assigned-subscriptions
-router.get('/admin/assigned-subscriptions', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), async (req, res, next) => {
+router.get('/admin/assigned-subscriptions', protect, authorize('super_admin', 'sub_admin', 'subadmin', 'admin'), requirePermission('plans.manage'), async (req, res, next) => {
   try {
     const { page = 1, limit = 50, plan, status } = req.query;
     const filter = {};

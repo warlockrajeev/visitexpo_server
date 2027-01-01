@@ -12,7 +12,7 @@ import Subscription from '../models/Subscription.js';
 import { protect, authorize } from '../middlewares/auth.js';
 
 const router = express.Router();
-const ADMIN_ROLES = ['super_admin', 'admin'];
+const ADMIN_ROLES = ['super_admin', 'sub_admin', 'subadmin', 'admin'];
 
 const canManageTicket = async (ticket, user) => {
   if (ADMIN_ROLES.includes(user.role)) return true;
@@ -142,7 +142,7 @@ router.get('/', async (req, res, next) => {
 
 // Private organizer/admin endpoints
 router.use(protect);
-router.use(authorize('super_admin', 'admin', 'organizer', 'event_manager'));
+router.use(authorize('super_admin', 'sub_admin', 'admin', 'organizer', 'event_manager'));
 
 router.get('/manage', async (req, res, next) => {
   try {

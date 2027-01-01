@@ -253,7 +253,7 @@ router.delete('/request/:id', protect, async (req, res, next) => {
 
 // @desc    Get all banner spotlight requests with stats and filters
 // @route   GET /api/banners/admin/all
-router.get('/admin/all', protect, authorize('super_admin', 'admin', 'event_manager'), async (req, res, next) => {
+router.get('/admin/all', protect, authorize('super_admin', 'sub_admin', 'admin', 'event_manager'), async (req, res, next) => {
   try {
     const { status, search, page = 1, limit = 50 } = req.query;
 
@@ -301,7 +301,7 @@ router.get('/admin/all', protect, authorize('super_admin', 'admin', 'event_manag
 
 // @desc    Approve or Reject a Banner Spotlight request
 // @route   PATCH /api/banners/admin/:id/status
-router.patch('/admin/:id/status', protect, authorize('super_admin', 'admin', 'event_manager'), async (req, res, next) => {
+router.patch('/admin/:id/status', protect, authorize('super_admin', 'sub_admin', 'admin', 'event_manager'), async (req, res, next) => {
   try {
     const { status, priority, adminNotes, days, startDate, endDate, badgeText, isActive } = req.body;
 
@@ -358,7 +358,7 @@ router.patch('/admin/:id/status', protect, authorize('super_admin', 'admin', 'ev
 
 // @desc    Admin directly creates a featured banner spotlight
 // @route   POST /api/banners/admin/direct
-router.post('/admin/direct', protect, authorize('super_admin', 'admin'), async (req, res, next) => {
+router.post('/admin/direct', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res, next) => {
   try {
     const {
       eventId,
@@ -408,7 +408,7 @@ router.post('/admin/direct', protect, authorize('super_admin', 'admin'), async (
 
 // @desc    Admin delete a banner
 // @route   DELETE /api/banners/admin/:id
-router.delete('/admin/:id', protect, authorize('super_admin', 'admin'), async (req, res, next) => {
+router.delete('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res, next) => {
   try {
     await BannerRequest.findByIdAndDelete(req.params.id);
     res.status(200).json({

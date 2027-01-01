@@ -980,7 +980,7 @@ router.delete('/:id', protect, async (req, res) => {
  * GET /api/reviews/admin/all
  * List all reviews across all statuses (admin only).
  */
-router.get('/admin/all', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.get('/admin/all', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { status, search, rating, page = 1, limit = 50 } = req.query;
     const filter = {};
@@ -1040,7 +1040,7 @@ router.get('/admin/all', protect, authorize('super_admin', 'admin'), async (req,
  * PUT /api/reviews/admin/:id/status
  * Update review status (approve / reject / feature).
  */
-router.put('/admin/:id/status', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.put('/admin/:id/status', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { status } = req.body;
     if (!['pending', 'approved', 'rejected', 'featured'].includes(status)) {
@@ -1074,7 +1074,7 @@ router.put('/admin/:id/status', protect, authorize('super_admin', 'admin'), asyn
  * PUT /api/reviews/admin/:id/feature
  * Toggle isFeaturedOnLanding flag.
  */
-router.put('/admin/:id/feature', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.put('/admin/:id/feature', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const review = await Review.findById(req.params.id);
     if (!review) {
@@ -1104,7 +1104,7 @@ router.put('/admin/:id/feature', protect, authorize('super_admin', 'admin'), asy
  * DELETE /api/reviews/admin/:id
  * Permanently delete a review.
  */
-router.delete('/admin/:id', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.delete('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const review = await Review.findByIdAndDelete(req.params.id);
     if (!review) {

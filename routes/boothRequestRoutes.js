@@ -571,7 +571,7 @@ router.post('/', protect, async (req, res) => {
  * List all booth request queries for the Admin Panel with search, status/type filters,
  * resolved event organizer details, per-event count summaries, and KPI stats.
  */
-router.get('/admin/all', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.get('/admin/all', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { status, requestCategory, search, page = 1, limit = 50 } = req.query;
     const filter = {};
@@ -819,7 +819,7 @@ router.get('/admin/all', protect, authorize('super_admin', 'admin'), async (req,
  * GET /api/booth-requests/admin/notifications
  * Fetch organizer count-notification dispatch history (optionally filtered by eventSlug).
  */
-router.get('/admin/notifications', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.get('/admin/notifications', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { eventSlug, limit = 50 } = req.query;
     const filter = {};
@@ -846,7 +846,7 @@ router.get('/admin/notifications', protect, authorize('super_admin', 'admin'), a
  * PUT /api/booth-requests/admin/event-organizer
  * Save or update an event's organizer contact details (name, email, phone, website) directly from Admin Booth Desk.
  */
-router.put('/admin/event-organizer', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.put('/admin/event-organizer', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { eventSlug, eventId, organizerName, organizerEmail, organizerPhone, organizerWebsite } = req.body;
     const cleanSlug = String(eventSlug || '').trim().toLowerCase();
@@ -899,7 +899,7 @@ router.put('/admin/event-organizer', protect, authorize('super_admin', 'admin'),
  * Sends a count-only Booth Request summary email to the event organizer.
  * NEVER includes requester PII (names, emails, phones, companies, messages).
  */
-router.post('/admin/notify-organizer', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.post('/admin/notify-organizer', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const {
       eventSlug,
@@ -1077,7 +1077,7 @@ router.post('/admin/notify-organizer', protect, authorize('super_admin', 'admin'
  * PUT /api/booth-requests/admin/:id
  * Update booth request status or admin notes.
  */
-router.put('/admin/:id', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.put('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { status, adminNotes } = req.body;
     const validStatuses = ['new', 'in_progress', 'responded', 'approved', 'rejected', 'archived'];
@@ -1117,7 +1117,7 @@ router.put('/admin/:id', protect, authorize('super_admin', 'admin'), async (req,
  * DELETE /api/booth-requests/admin/:id
  * Permanently delete a booth request query from Admin Panel.
  */
-router.delete('/admin/:id', protect, authorize('super_admin', 'admin'), async (req, res) => {
+router.delete('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const deleted = await BoothRequest.findByIdAndDelete(req.params.id);
     if (!deleted) {

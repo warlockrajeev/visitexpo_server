@@ -6,13 +6,20 @@
 import express from 'express';
 import SupportTicket from '../models/SupportTicket.js';
 import User from '../models/User.js';
-import { protect } from '../middlewares/auth.js';
+import { authorize, protect } from '../middlewares/auth.js';
 import { triggerAdminNotification } from '../services/adminNotificationService.js';
 
 const router = express.Router();
+const platformAdminRoles = ['super_admin', 'sub_admin', 'subadmin', 'admin'];
+
+const authorizeSupportTicketAdmins = (req, res, next) => {
+  if (!platformAdminRoles.includes(req.user?.role)) return next();
+  return authorize('super_admin', 'sub_admin', 'admin')(req, res, next);
+};
 
 // All support ticket routes require authentication
 router.use(protect);
+router.use(authorizeSupportTicketAdmins);
 
 // @desc    Get support tickets (Super Admin gets all, Clients get their own)
 // @route   GET /api/support-tickets
@@ -24,7 +31,7 @@ router.get('/', async (req, res, next) => {
     const filter = {};
 
     // Scope tickets based on user role
-    if (req.user.role !== 'super_admin') {
+    if (!platformAdminRoles.includes(req.user.role)) {
       filter.$or = [
         { user: userId },
         { reporterEmail: req.user.email }
@@ -194,7 +201,7 @@ router.get('/:id', async (req, res, next) => {
 
     // Access check: super admin or ticket owner
     const ticketOwnerId = ticket.user?._id || ticket.user;
-    if (req.user.role !== 'super_admin' && String(ticketOwnerId) !== String(userId)) {
+    if (!platformAdminRoles.includes(req.user.role) && String(ticketOwnerId) !== String(userId)) {
       return res.status(403).json({ success: false, error: 'Not authorized to view this ticket' });
     }
 
@@ -226,7 +233,7 @@ router.put('/:id', async (req, res, next) => {
 
     // Check authorization: allow ticket owner or super_admin
     const isOwner = ticket.user?.toString() === userId.toString() || ticket.reporterEmail?.toLowerCase() === req.user.email?.toLowerCase();
-    if (req.user.role !== 'super_admin' && !isOwner) {
+    if (!platformAdminRoles.includes(req.user.role) && !isOwner) {
       return res.status(403).json({ success: false, error: 'Not authorized to modify this ticket' });
     }
 
@@ -306,7 +313,7 @@ router.delete('/:id', async (req, res, next) => {
 
     // Check authorization: allow ticket owner or super_admin
     const isOwner = ticket.user?.toString() === userId.toString() || ticket.reporterEmail?.toLowerCase() === req.user.email?.toLowerCase();
-    if (req.user.role !== 'super_admin' && !isOwner) {
+    if (!platformAdminRoles.includes(req.user.role) && !isOwner) {
       return res.status(403).json({ success: false, error: 'Not authorized to delete this ticket' });
     }
 
@@ -341,7 +348,7 @@ router.post('/:id/responses', async (req, res, next) => {
 
     const isOwner = ticket.user?.toString() === userId.toString() ||
       ticket.reporterEmail?.toLowerCase() === req.user.email?.toLowerCase();
-    if (!isOwner && !['super_admin', 'admin'].includes(req.user.role)) {
+    if (!isOwner && !platformAdminRoles.includes(req.user.role)) {
       return res.status(403).json({ success: false, error: 'Not authorized to reply to this ticket' });
     }
 
@@ -354,7 +361,7 @@ router.post('/:id/responses', async (req, res, next) => {
       createdAt: new Date()
     });
 
-    const isAdminReply = ['super_admin', 'admin'].includes(req.user.role);
+    const isAdminReply = platformAdminRoles.includes(req.user.role);
     if (isAdminReply) {
       ticket.unreadByReporter = (ticket.unreadByReporter || 0) + 1;
     } else {

@@ -272,7 +272,7 @@ class EventService {
     const userId = getId(actor.userId);
     const organizationId = getId(actor.organizationId);
     const eventOrganizerId = getId(event.organizer);
-    const isSuperAdmin = actor.role === 'super_admin';
+    const isAdminActor = ['super_admin', 'sub_admin', 'subadmin', 'admin'].includes(String(actor.role || '').toLowerCase());
     const directOwner =
       (userId && getId(event.createdBy) === userId) ||
       (userId && getId(event.claimedBy) === userId) ||
@@ -286,7 +286,7 @@ class EventService {
         'teamMembers.user': userId
       });
 
-    if (!isSuperAdmin && !directOwner && !isOrganizationMember) {
+    if (!isAdminActor && !directOwner && !isOrganizationMember) {
       const err = new Error('Unauthorized to modify this event');
       err.statusCode = 403;
       throw err;

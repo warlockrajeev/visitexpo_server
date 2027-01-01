@@ -13,6 +13,7 @@ import {
   deleteEngagement
 } from '../controllers/engagementController.js';
 import { verifyAccessToken } from '../utils/jwt.js';
+import { protect, authorize, requirePermission } from '../middlewares/auth.js';
 
 const router = express.Router();
 
@@ -57,7 +58,7 @@ router.get('/organizer/:orgIdOrUserId', optionalAuth, getOrganizerEngagements);
 // Super admin platform-wide directory
 router.get('/all', optionalAuth, getAllEngagements);
 
-// Delete attendee / engagement (with optional user cascade delete)
-router.delete('/:id', optionalAuth, deleteEngagement);
+// Delete attendee / engagement (with optional user cascade delete) — strictly protected by attendees.delete RBAC
+router.delete('/:id', protect, authorize('super_admin', 'sub_admin', 'admin'), requirePermission('attendees.delete'), deleteEngagement);
 
 export default router;

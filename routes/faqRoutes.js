@@ -129,7 +129,7 @@ router.get('/', async (req, res) => {
  * GET /api/faqs/admin/all
  * List all FAQs (active and hidden) with counts, category filtering, search, and pagination.
  */
-router.get('/admin/all', protect, authorize('super_admin'), async (req, res) => {
+router.get('/admin/all', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     await seedDefaultFaqsIfNeeded();
 
@@ -193,7 +193,7 @@ router.get('/admin/all', protect, authorize('super_admin'), async (req, res) => 
  * POST /api/faqs/admin
  * Create a new FAQ.
  */
-router.post('/admin', protect, authorize('super_admin'), async (req, res) => {
+router.post('/admin', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { question, answer, category, contentType, images, order, isActive } = req.body;
 
@@ -230,7 +230,7 @@ router.post('/admin', protect, authorize('super_admin'), async (req, res) => {
  * PUT /api/faqs/admin/:id
  * Update an existing FAQ.
  */
-router.put('/admin/:id', protect, authorize('super_admin'), async (req, res) => {
+router.put('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const { question, answer, category, contentType, images, order, isActive } = req.body;
 
@@ -271,7 +271,7 @@ router.put('/admin/:id', protect, authorize('super_admin'), async (req, res) => 
  * PUT /api/faqs/admin/:id/toggle
  * Toggle active/hidden status of an FAQ.
  */
-router.put('/admin/:id/toggle', protect, authorize('super_admin'), async (req, res) => {
+router.put('/admin/:id/toggle', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const faq = await Faq.findById(req.params.id);
     if (!faq) {
@@ -296,7 +296,7 @@ router.put('/admin/:id/toggle', protect, authorize('super_admin'), async (req, r
  * DELETE /api/faqs/admin/:id
  * Permanently delete an FAQ.
  */
-router.delete('/admin/:id', protect, authorize('super_admin'), async (req, res) => {
+router.delete('/admin/:id', protect, authorize('super_admin', 'sub_admin', 'admin'), async (req, res) => {
   try {
     const deletedFaq = await Faq.findByIdAndDelete(req.params.id);
     if (!deletedFaq) {
