@@ -3522,10 +3522,15 @@ router.get('/invoices', async (req, res, next) => {
 });
 
 // @desc    Get summary count of all pending moderation items (Super Admin)
+let pendingSummaryCache = { data: null, ts: 0 };
+
 // @route   GET /api/admin/pending-summary
 router.get('/pending-summary', async (req, res, next) => {
   try {
-    await User.updateMany({ isVerified: false }, { $set: { isVerified: true } }).catch(() => {});
+    const nowMs = Date.now();
+    if (req.query.refresh !== 'true' && pendingSummaryCache.data && nowMs - pendingSummaryCache.ts < 15000) {
+      return res.status(200).json({ success: true, data: pendingSummaryCache.data });
+    }
 
     const [
       pendingOrganizers,
@@ -3559,22 +3564,25 @@ router.get('/pending-summary', async (req, res, next) => {
     const totalPending =
       pendingOrganizers + pendingExhibitors + pendingClaims + pendingEvents;
 
+    const summaryData = {
+      pendingOrganizers,
+      pendingExhibitors,
+      pendingClaims,
+      pendingEvents,
+      pendingFeatured,
+      pendingBoothRequests,
+      pendingEventRequests,
+      pendingPassRequests,
+      postponedEvents,
+      pendingEventReports,
+      pendingVenueReports,
+      totalPending
+    };
+    pendingSummaryCache = { data: summaryData, ts: Date.now() };
+
     res.status(200).json({
       success: true,
-      data: {
-        pendingOrganizers,
-        pendingExhibitors,
-        pendingClaims,
-        pendingEvents,
-        pendingFeatured,
-        pendingBoothRequests,
-        pendingEventRequests,
-        pendingPassRequests,
-        postponedEvents,
-        pendingEventReports,
-        pendingVenueReports,
-        totalPending
-      }
+      data: summaryData
     });
   } catch (error) {
     next(error);

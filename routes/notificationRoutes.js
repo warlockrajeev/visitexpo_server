@@ -20,56 +20,11 @@ const ONESIGNAL_SAFARI_WEB_ID = process.env.ONESIGNAL_SAFARI_WEB_ID || 'web.ones
 // ADMIN REAL-TIME PUSH & NOTIFICATION CENTER ENDPOINTS
 // =========================================================================
 
-// @desc    Real-time Server-Sent Events (SSE) push stream for Admin Panel
+// @desc    Admin stream endpoint — returns HTTP 204 No Content so browsers close EventSource cleanly
+//          without holding persistent keep-alive connections open on LiteSpeed lsnode shared hosting.
 // @route   GET /api/notifications/admin/stream
-router.get('/admin/stream', async (req, res) => {
-  try {
-    let token = null;
-    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-      token = req.headers.authorization.split(' ')[1];
-    } else if (req.query?.token) {
-      token = String(req.query.token).trim();
-    }
-
-    if (!token) {
-      return res.status(401).json({ success: false, message: 'Authentication token required.' });
-    }
-
-    const decoded = verifyAccessToken(token);
-    const role = String(decoded?.role || '').toLowerCase();
-    if (!decoded?.id || !['super_admin', 'sub_admin', 'admin'].includes(role)) {
-      return res.status(403).json({ success: false, message: 'Admin access required.' });
-    }
-
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    if (typeof res.flushHeaders === 'function') {
-      res.flushHeaders();
-    }
-
-    res.write(`event: connected\ndata: ${JSON.stringify({ connected: true, userId: String(decoded.id), timestamp: new Date().toISOString() })}\n\n`);
-
-    const unregister = registerAdminSseClient(decoded.id, res);
-    const heartbeat = setInterval(() => {
-      try {
-        res.write(`: heartbeat ${Date.now()}\n\n`);
-      } catch (_) {
-        clearInterval(heartbeat);
-        unregister();
-      }
-    }, 25000);
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      unregister();
-    });
-  } catch (error) {
-    if (!res.headersSent) {
-      res.status(500).json({ success: false, message: 'Could not initialize notification stream.' });
-    }
-  }
+router.get('/admin/stream', (req, res) => {
+  return res.status(204).end();
 });
 
 // @desc    Get Admin Panel notifications with category counts

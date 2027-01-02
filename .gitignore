@@ -20,6 +20,7 @@ pids
 *.pid
 *.seed
 *.pid.lock
+data/visitexpo-directory-cache.json
 
 # OS generated files
 .DS_Store
