@@ -109,7 +109,8 @@ app.use(
     },
     credentials: true, // Allow cookies transfer
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Cache-Control', 'Pragma', 'Expires']
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Cache-Control', 'Pragma', 'Expires'],
+    maxAge: 86400 // Cache CORS preflight in browser for 24h to halve cross-origin request bursts
   })
 );
 

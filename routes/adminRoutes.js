@@ -1626,10 +1626,25 @@ async function _computeDashboardAnalytics() {
   dashboardCache = {
     data: analytics,
     timestamp: Date.now(),
-    ttl: 45 * 1000
+    ttl: 60 * 1000
   };
 
   return analytics;
+}
+
+export async function warmDashboardCache() {
+  try {
+    if (dashboardCache.data) return dashboardCache.data;
+    if (!dashboardInFlight) {
+      dashboardInFlight = _computeDashboardAnalytics().finally(() => {
+        dashboardInFlight = null;
+      });
+    }
+    return await dashboardInFlight;
+  } catch (err) {
+    console.warn('[Admin] Dashboard pre-warm warning:', err.message);
+    return null;
+  }
 }
 
 router.get('/dashboard', async (req, res, next) => {

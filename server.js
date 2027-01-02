@@ -11,6 +11,7 @@ import CalendarService from './services/CalendarService.js';
 import WordPressDirectorySyncService from './services/WordPressDirectorySyncService.js';
 import { sendExhibitorEnquiryReminders } from './services/exhibitorEnquiryReminderService.js';
 import { warmVenuesCache } from './controllers/venueController.js';
+import { warmDashboardCache } from './routes/adminRoutes.js';
 
 const PORT = process.env.PORT || 5000;
 
@@ -52,6 +53,12 @@ const server = app.listen(PORT, () => {
       console.warn('[WarmCache] Boot warm error:', err.message);
     });
   }, 1500);
+  // Pre-warm admin dashboard KPIs 4s after boot so Admin Overview loads in <50ms
+  setTimeout(() => {
+    warmDashboardCache().catch((err) => {
+      console.warn('[WarmCache] Dashboard warm error:', err.message);
+    });
+  }, 4000);
   // Stagger venues cache warm by 8 seconds so startup queries don't contend on shared hosting
   setTimeout(() => {
     warmVenuesCache().catch((err) => {
