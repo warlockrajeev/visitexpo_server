@@ -278,6 +278,8 @@ const EventSchema = new mongoose.Schema(
     orgName: { type: String, default: '' },
     orgEmail: { type: String, default: '' },
     orgPhone: { type: String, default: '' },
+    orgAlternateEmails: { type: [String], default: [] },
+    orgAlternatePhones: { type: [String], default: [] },
     orgWebsite: { type: String, default: '' },
     orgDesc: { type: String, default: '' },
     orgLogo: { type: String, default: '' },

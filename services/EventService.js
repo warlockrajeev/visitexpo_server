@@ -6,13 +6,100 @@
 import EventRepository from '../repositories/EventRepository.js';
 import Category from '../models/Category.js';
 import Organization from '../models/Organization.js';
-import { fetchLiveWpDirectoryEvents, normalizeTitle } from '../utils/directoryEventsHelper.js';
+import { fetchLiveWpDirectoryEvents, normalizeTitle, invalidateDirectoryEventsCache } from '../utils/directoryEventsHelper.js';
 import { canonicalizeCategoryName, canonicalizeCountryName } from '../utils/wpTaxonomies.js';
 
 function getId(value) {
   if (!value) return null;
   const id = value._id || value.id || value;
   return id?.toString?.() || null;
+}
+
+function validateOrganizerPhoneFormat(rawPhone, label = 'Organizer phone number') {
+  const trimmedPhone = String(rawPhone || '').trim();
+  if (!trimmedPhone) return;
+  if (!/^\+\d{1,4}/.test(trimmedPhone)) {
+    const err = new Error(`${label} must include a country code starting with + (e.g. +91)`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const match = trimmedPhone.match(/^(\+\d{1,4})\s*(.*)$/);
+  if (match && match[1] === '+91') {
+    const indianNumberDigits = match[2].replace(/\D/g, '');
+    if (!/^[789]/.test(indianNumberDigits)) {
+      const err = new Error(`${label} (India +91) must start with 9, 8, or 7`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (indianNumberDigits.length !== 10) {
+      const err = new Error(`${label} (India +91) must be exactly 10 digits`);
+      err.statusCode = 400;
+      throw err;
+    }
+  }
+  const digitsOnly = trimmedPhone.replace(/\D/g, '');
+  if (digitsOnly.length < 7) {
+    const err = new Error(`${label} must contain at least 7 digits`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (digitsOnly.length > 15) {
+    const err = new Error(`${label} cannot exceed 15 digits`);
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
+function sanitizeAndValidateAlternateContacts(rawEmails, rawPhones, primaryEmail = '', primaryPhone = '') {
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const primaryEmailLower = String(primaryEmail || '').trim().toLowerCase();
+  const primaryPhoneDigits = String(primaryPhone || '').replace(/\D/g, '');
+
+  let cleanedEmails = undefined;
+  if (rawEmails !== undefined) {
+    const list = Array.isArray(rawEmails)
+      ? rawEmails
+      : typeof rawEmails === 'string'
+        ? rawEmails.split(',')
+        : [];
+    const seen = new Set();
+    cleanedEmails = [];
+    for (const item of list) {
+      const clean = String(item || '').trim();
+      if (!clean) continue;
+      if (!emailRegex.test(clean)) {
+        const err = new Error(`Please enter a valid alternate organizer email (${clean})`);
+        err.statusCode = 400;
+        throw err;
+      }
+      const lower = clean.toLowerCase();
+      if (lower === primaryEmailLower || seen.has(lower)) continue;
+      seen.add(lower);
+      cleanedEmails.push(clean);
+    }
+  }
+
+  let cleanedPhones = undefined;
+  if (rawPhones !== undefined) {
+    const list = Array.isArray(rawPhones)
+      ? rawPhones
+      : typeof rawPhones === 'string'
+        ? rawPhones.split(',')
+        : [];
+    const seenDigits = new Set();
+    cleanedPhones = [];
+    for (const item of list) {
+      const clean = String(item || '').trim();
+      if (!clean || /^\+\d{1,4}$/.test(clean)) continue;
+      validateOrganizerPhoneFormat(clean, 'Alternate organizer phone number');
+      const digits = clean.replace(/\D/g, '');
+      if ((primaryPhoneDigits && digits === primaryPhoneDigits) || seenDigits.has(digits)) continue;
+      seenDigits.add(digits);
+      cleanedPhones.push(clean);
+    }
+  }
+
+  return { cleanedEmails, cleanedPhones };
 }
 
 class EventService {
@@ -101,38 +188,16 @@ class EventService {
     }
 
     if (eventData.orgPhone) {
-      const trimmedPhone = eventData.orgPhone.trim();
-      if (!/^\+\d{1,4}/.test(trimmedPhone)) {
-        const err = new Error('Organizer phone number must include a country code starting with + (e.g. +91)');
-        err.statusCode = 400;
-        throw err;
-      }
-      const match = trimmedPhone.match(/^(\+\d{1,4})\s*(.*)$/);
-      if (match && match[1] === '+91') {
-        const indianNumberDigits = match[2].replace(/\D/g, '');
-        if (!/^[789]/.test(indianNumberDigits)) {
-          const err = new Error('Indian mobile number must start with 9, 8, or 7');
-          err.statusCode = 400;
-          throw err;
-        }
-        if (indianNumberDigits.length !== 10) {
-          const err = new Error('Indian mobile number must be exactly 10 digits');
-          err.statusCode = 400;
-          throw err;
-        }
-      }
-      const digitsOnly = trimmedPhone.replace(/\D/g, '');
-      if (digitsOnly.length < 7) {
-        const err = new Error('Organizer phone number must contain at least 7 digits');
-        err.statusCode = 400;
-        throw err;
-      }
-      if (digitsOnly.length > 15) {
-        const err = new Error('Organizer phone number cannot exceed 15 digits');
-        err.statusCode = 400;
-        throw err;
-      }
+      validateOrganizerPhoneFormat(eventData.orgPhone, 'Organizer phone number');
     }
+
+    const { cleanedEmails: createAltEmails, cleanedPhones: createAltPhones } =
+      sanitizeAndValidateAlternateContacts(
+        eventData.orgAlternateEmails,
+        eventData.orgAlternatePhones,
+        eventData.orgEmail,
+        eventData.orgPhone
+      );
 
     // Strict duplicate check: An event with the same title cannot be created
     const escapedTitle = trimmedTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -226,6 +291,8 @@ class EventService {
       categories: normalizedCategories,
       lat: parsedLat,
       lng: parsedLng,
+      orgAlternateEmails: createAltEmails || [],
+      orgAlternatePhones: createAltPhones || [],
       organizer: organizerId
     };
     delete payload.createdBy;
@@ -257,7 +324,9 @@ class EventService {
       }
     }
 
-    return await EventRepository.create(payload);
+    const created = await EventRepository.create(payload);
+    invalidateDirectoryEventsCache();
+    return created;
   }
 
   async updateEvent(eventId, eventData, actor = {}) {
@@ -361,40 +430,76 @@ class EventService {
       updates.industry = canonicalizeCategoryName(updates.industry);
     }
 
+    if (updates.orgEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(updates.orgEmail).trim())) {
+      const err = new Error('Please enter a valid organizer contact email');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (updates.orgPhone && !/^\+\d{1,4}$/.test(String(updates.orgPhone).trim())) {
+      validateOrganizerPhoneFormat(updates.orgPhone, 'Organizer phone number');
+    }
+    if (updates.orgAlternateEmails !== undefined || updates.orgAlternatePhones !== undefined) {
+      const { cleanedEmails: updAltEmails, cleanedPhones: updAltPhones } =
+        sanitizeAndValidateAlternateContacts(
+          updates.orgAlternateEmails,
+          updates.orgAlternatePhones,
+          updates.orgEmail !== undefined ? updates.orgEmail : event.orgEmail,
+          updates.orgPhone !== undefined ? updates.orgPhone : event.orgPhone
+        );
+      if (updAltEmails !== undefined) updates.orgAlternateEmails = updAltEmails;
+      if (updAltPhones !== undefined) updates.orgAlternatePhones = updAltPhones;
+    }
+
     // Validate explicit custom slug against Mongo and WordPress slugs, or auto-disambiguate on title change
+    const currentSlug = String(event.slug || '').toLowerCase().trim();
+    const selfId = String(event._id || eventId);
+    const selfWpId = event.wpPostId ? String(event.wpPostId) : '';
+
     if (updates.slug) {
       const requestedSlug = this._slugify(updates.slug);
-      const conflictMongo = await EventRepository.findOne({ slug: requestedSlug, _id: { $ne: eventId } });
-      let conflictWp = false;
-      try {
-        const wpDocs = await fetchLiveWpDirectoryEvents();
-        if (Array.isArray(wpDocs)) {
-          conflictWp = wpDocs.some(
-            d => (d.slug || '').toLowerCase() === requestedSlug.toLowerCase() &&
-                 (!event.wpPostId || String(d.id || d.wpPostId || '') !== String(event.wpPostId))
-          );
+      // If keeping the event's own existing slug, no conflict check is needed
+      if (requestedSlug.toLowerCase() !== currentSlug) {
+        const conflictMongo = await EventRepository.findOne({ slug: requestedSlug, _id: { $ne: event._id } });
+        let conflictWp = false;
+        try {
+          const wpDocs = await fetchLiveWpDirectoryEvents();
+          if (Array.isArray(wpDocs)) {
+            conflictWp = wpDocs.some((d) => {
+              const dSlug = String(d.slug || '').toLowerCase().trim();
+              if (dSlug !== requestedSlug.toLowerCase()) return false;
+              // Never conflict with the event being edited (by Mongo _id, id, wpPostId, or previous slug)
+              if (String(d._id || '') === selfId || String(d.id || '') === selfId) return false;
+              if (selfWpId && (String(d.id || '') === selfWpId || String(d.wpPostId || '') === selfWpId)) return false;
+              if (currentSlug && dSlug === currentSlug) return false;
+              return true;
+            });
+          }
+        } catch (_) {}
+        if (conflictMongo || conflictWp) {
+          const err = new Error(`Slug "${requestedSlug}" is already in use`);
+          err.statusCode = 409;
+          throw err;
         }
-      } catch (_) {}
-      if (conflictMongo || conflictWp) {
-        const err = new Error(`Slug "${requestedSlug}" is already in use`);
-        err.statusCode = 409;
-        throw err;
       }
       updates.slug = requestedSlug;
     } else if (updates.title && updates.title !== event.title) {
       const baseSlug = this._slugify(updates.title);
       let slug = baseSlug;
-      let existing = await EventRepository.findOne({ slug, _id: { $ne: eventId } });
-      let counter = 1;
-      while (existing) {
-        slug = `${baseSlug}-${counter}`;
-        existing = await EventRepository.findOne({ slug, _id: { $ne: eventId } });
-        counter++;
+      if (slug.toLowerCase() !== currentSlug) {
+        let existing = await EventRepository.findOne({ slug, _id: { $ne: event._id } });
+        let counter = 1;
+        while (existing) {
+          slug = `${baseSlug}-${counter}`;
+          existing = await EventRepository.findOne({ slug, _id: { $ne: event._id } });
+          counter++;
+        }
       }
       updates.slug = slug;
     }
 
-    return await EventRepository.update(eventId, updates);
+    const updated = await EventRepository.update(eventId, updates);
+    invalidateDirectoryEventsCache();
+    return updated;
   }
 
   async deleteEvent(eventId, organizerId) {
@@ -424,6 +529,7 @@ class EventService {
     }
 
     await EventRepository.delete(eventId);
+    invalidateDirectoryEventsCache();
     return true;
   }
 

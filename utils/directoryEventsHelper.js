@@ -13,6 +13,11 @@ let wpDirectoryEventsCache = {
 
 export const normalizeTitle = (s) => (s || '').toLowerCase().trim().replace(/[^a-z0-9]/g, '');
 
+export function invalidateDirectoryEventsCache() {
+  wpDirectoryEventsCache.docs = [];
+  wpDirectoryEventsCache.lastFetched = 0;
+}
+
 export async function fetchLiveWpDirectoryEvents() {
   const now = Date.now();
   if (wpDirectoryEventsCache.docs.length > 0 && (now - wpDirectoryEventsCache.lastFetched < wpDirectoryEventsCache.ttl)) {

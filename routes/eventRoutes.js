@@ -50,12 +50,16 @@ function sanitizePublicOrganizerFields(plain) {
     plain.orgName = '';
     plain.orgEmail = '';
     plain.orgPhone = '';
+    plain.orgAlternateEmails = [];
+    plain.orgAlternatePhones = [];
     plain.orgWebsite = '';
     plain.orgDesc = '';
     plain.orgLogo = '';
     plain.organizerName = '';
     plain.organizerEmail = '';
     plain.organizerPhone = '';
+    plain.organizerAlternateEmails = [];
+    plain.organizerAlternatePhones = [];
     plain.organizerWebsite = '';
     plain.organizerDesc = '';
     if (plain.organizer && typeof plain.organizer === 'object') {
@@ -695,7 +699,11 @@ router.get('/check-duplicate', async (req, res, next) => {
           return false;
         }
         if (excludeId) {
-          if (String(doc.id) === String(excludeId) || doc.slug === String(excludeId)) {
+          if (
+            String(doc._id || '') === String(excludeId) ||
+            String(doc.id || '') === String(excludeId) ||
+            doc.slug === String(excludeId)
+          ) {
             return false;
           }
           if (excludedEvent) {
@@ -767,7 +775,11 @@ router.get('/check-duplicate', async (req, res, next) => {
             return false;
           }
           if (excludeId) {
-            if (String(d.id) === String(excludeId) || d.slug === String(excludeId)) {
+            if (
+              String(d._id || '') === String(excludeId) ||
+              String(d.id || '') === String(excludeId) ||
+              d.slug === String(excludeId)
+            ) {
               return false;
             }
             if (excludedEvent) {

@@ -120,6 +120,8 @@ const EVENT_MODERATION_SELECT = [
   'orgLogo',
   'orgEmail',
   'orgPhone',
+  'orgAlternateEmails',
+  'orgAlternatePhones',
   'orgWebsite',
   'category',
   'categories',
@@ -1129,7 +1131,7 @@ async function _computeAggregatedOrganizers(forceRefresh = false) {
       console.warn('[Admin] getFastStoredEvents fallback for organizers:', err.message);
       return Event.find(
         { status: { $ne: 'cancelled' } },
-        'title slug venue city country startDate endDate timings banner wpPostId wpUrl isClaimed claimedBy organizer orgName orgEmail orgPhone orgWebsite orgDesc orgLogo categories status'
+        'title slug venue city country startDate endDate timings banner wpPostId wpUrl isClaimed claimedBy organizer orgName orgEmail orgPhone orgAlternateEmails orgAlternatePhones orgWebsite orgDesc orgLogo categories status'
       )
         .limit(3500)
         .lean();
@@ -1285,6 +1287,8 @@ async function _computeAggregatedOrganizers(forceRefresh = false) {
         scope: me.orgDesc || 'Platform registered organizer hosting verified conventions.',
         email: me.orgEmail || '',
         phone: me.orgPhone || '',
+        alternateEmails: Array.isArray(me.orgAlternateEmails) ? me.orgAlternateEmails.filter(Boolean) : [],
+        alternatePhones: Array.isArray(me.orgAlternatePhones) ? me.orgAlternatePhones.filter(Boolean) : [],
         isRegisteredTenant: true,
         events: []
       };
@@ -1292,6 +1296,16 @@ async function _computeAggregatedOrganizers(forceRefresh = false) {
       if (!orgMap[orgKey].website && me.orgWebsite) orgMap[orgKey].website = me.orgWebsite;
       if (!orgMap[orgKey].email && me.orgEmail) orgMap[orgKey].email = me.orgEmail;
       if (!orgMap[orgKey].phone && me.orgPhone) orgMap[orgKey].phone = me.orgPhone;
+      if (Array.isArray(me.orgAlternateEmails) && me.orgAlternateEmails.length > 0) {
+        orgMap[orgKey].alternateEmails = Array.from(
+          new Set([...(orgMap[orgKey].alternateEmails || []), ...me.orgAlternateEmails.filter(Boolean)])
+        );
+      }
+      if (Array.isArray(me.orgAlternatePhones) && me.orgAlternatePhones.length > 0) {
+        orgMap[orgKey].alternatePhones = Array.from(
+          new Set([...(orgMap[orgKey].alternatePhones || []), ...me.orgAlternatePhones.filter(Boolean)])
+        );
+      }
       if ((!orgMap[orgKey].scope || orgMap[orgKey].scope.length < 30) && me.orgDesc) {
         orgMap[orgKey].scope = me.orgDesc;
       }
@@ -1322,6 +1336,8 @@ async function _computeAggregatedOrganizers(forceRefresh = false) {
       orgName: (me.orgName && me.orgName !== 'Verified Organizer') ? me.orgName : resolvedName,
       orgEmail: me.orgEmail || orgMap[orgKey].email || '',
       orgPhone: me.orgPhone || orgMap[orgKey].phone || '',
+      orgAlternateEmails: Array.isArray(me.orgAlternateEmails) ? me.orgAlternateEmails.filter(Boolean) : [],
+      orgAlternatePhones: Array.isArray(me.orgAlternatePhones) ? me.orgAlternatePhones.filter(Boolean) : [],
       claimedBy: me.claimedBy ? String(me.claimedBy) : null,
       organizerId: me.claimedBy ? String(me.claimedBy) : (orgRefId ? String(orgRefId) : (orgMap[orgKey].tenantId || orgKey)),
       status: me.status || 'published',
@@ -4382,7 +4398,7 @@ router.get('/events', async (req, res, next) => {
 
     const [events, totalEvents, publishedCount, draftCount, cancelledCount, wpSyncedCount, filteredTotal] = await Promise.all([
       Event.find(query)
-        .select('title slug venue city country startDate endDate timings banner orgName orgLogo orgEmail orgWebsite category categories organizer isClaimed wpPostId wpUrl status isFreeEvent ticketingMode freePassQuota freePassUntil paidTicketPrice currency updatedAt createdAt')
+        .select('title slug venue city country startDate endDate timings banner orgName orgLogo orgEmail orgPhone orgAlternateEmails orgAlternatePhones orgWebsite category categories organizer isClaimed wpPostId wpUrl status isFreeEvent ticketingMode freePassQuota freePassUntil paidTicketPrice currency updatedAt createdAt')
         .populate('organizer', 'name logo website email contact')
         .sort(sortSpec)
         .skip(skip)
@@ -4576,6 +4592,7 @@ router.put('/events/:id', requirePermission('events.write', 'moderation.write'),
       'brochurePdf', 'promoVideoUrl', 'socials',
       'venue', 'address', 'city', 'state', 'country', 'lat', 'lng', 'startDate', 'endDate', 'timings',
       'industry', 'categories', 'tags', 'status', 'orgName', 'orgEmail', 'orgPhone',
+      'orgAlternateEmails', 'orgAlternatePhones',
       'orgWebsite', 'orgDesc', 'orgLogo', 'showOrganizerDetails', 'ticketingMode', 'isFreeEvent',
       'freePassQuota', 'freePassUntil', 'paidTicketPrice', 'currency',
       'schedules', 'faqsList', 'sponsorsList', 'contactShortcode', 'seo',
@@ -4584,7 +4601,22 @@ router.put('/events/:id', requirePermission('events.write', 'moderation.write'),
 
     allowedFields.forEach(field => {
       if (updates[field] !== undefined) {
-        event[field] = updates[field];
+        if (field === 'orgAlternateEmails' || field === 'orgAlternatePhones') {
+          const rawList = Array.isArray(updates[field])
+            ? updates[field]
+            : typeof updates[field] === 'string'
+              ? updates[field].split(',')
+              : [];
+          event[field] = Array.from(
+            new Set(
+              rawList
+                .map((item) => String(item || '').trim())
+                .filter((item) => item && !/^\+\d{1,4}$/.test(item))
+            )
+          );
+        } else {
+          event[field] = updates[field];
+        }
       }
     });
 
